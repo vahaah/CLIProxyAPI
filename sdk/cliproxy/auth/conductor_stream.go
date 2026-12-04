@@ -271,42 +271,50 @@ func (m *Manager) wrapStreamResultWithCancel(ctx context.Context, auth *Auth, pr
 			rewriter = NewStreamRewriter(StreamRewriteOptions{RewriteModel: aliasResult.OriginalAlias})
 		}
 		emit := func(chunk cliproxyexecutor.StreamChunk) bool {
-			if chunk.Err != nil && !failed {
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					if retryAfterFromError(chunk.Err) != nil {
-						m.recordCanceledUpstreamCooldown(ctx, auth, provider, resultModel, routeModel, opts, chunk.Err, ephemeralResult, executionSeq)
+			streamErr := chunk.Err
+			if streamErr == nil {
+				streamErr = chunk.PayloadError
+			}
+			if streamErr != nil {
+				if !failed && ctx.Err() != nil {
+					if retryAfterFromError(streamErr) != nil {
+						m.recordCanceledUpstreamCooldown(ctx, auth, provider, resultModel, routeModel, opts, streamErr, ephemeralResult, executionSeq)
 						failed = true
 						return false
 					}
-					if !isRequestScopedError(chunk.Err) {
+					if !isRequestScopedError(streamErr) {
 						failed = true
 						return false
 					}
 				}
-				failed = true
-				entry := logEntryWithRequestID(ctx)
-				warnLogUpstreamFailure(ctx, entry, provider, resultModel, auth, time.Since(streamStart), chunk.Err)
-				rerr := resultErrorFromError(chunk.Err)
-				action, okAction := matchRequestScopedErrorAction(auth, chunk.Err, m.requestScopedErrorConfig(ctx))
-				result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: opts, AccessToken: accessToken, CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
-				result.RetryAfter = retryAfterFromError(chunk.Err)
-				result.CredentialScope = isCredentialScopedError(chunk.Err)
-				applyRequestScopedActionToResult(chunk.Err, action, okAction, &result)
-				m.recordExecutionResult(ctx, result, auth, ephemeralResult)
-				poolProviders := routeProvidersFromContext(ctx)
-				if len(poolProviders) == 0 && strings.TrimSpace(provider) != "" {
-					poolProviders = []string{provider}
+				action, okAction := matchRequestScopedErrorAction(auth, streamErr, m.requestScopedErrorConfig(ctx))
+				if !failed {
+					failed = true
+					entry := logEntryWithRequestID(ctx)
+					warnLogUpstreamFailure(ctx, entry, provider, resultModel, auth, time.Since(streamStart), streamErr)
+					rerr := resultErrorFromError(streamErr)
+					result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: opts, AccessToken: accessToken, CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch, ExecutionSeq: executionSeq}
+					result.RetryAfter = retryAfterFromError(streamErr)
+					result.CredentialScope = isCredentialScopedError(streamErr)
+					applyRequestScopedActionToResult(streamErr, action, okAction, &result)
+					m.recordExecutionResult(ctx, result, auth, ephemeralResult)
 				}
-				poolModel := routeModel
-				if strings.TrimSpace(poolModel) == "" {
-					poolModel = resultModel
-				}
-				chunk.Err = m.AnnotateMidStreamOverloadRetryAfter(ctx, poolProviders, poolModel, opts, auth.ID, chunk.Err)
-				if okAction && !isRequestTerminatedError(chunk.Err) && !isRequestStopError(chunk.Err) && !isAntigravityTerminalPolicyStopError(provider, chunk.Err) {
-					if isRequestScopedStop(action, okAction) {
-						chunk.Err = wrapRequestStopError(chunk.Err)
-					} else {
-						chunk.Err = wrapRequestScopedContinueError(chunk.Err)
+				if chunk.Err != nil {
+					poolProviders := routeProvidersFromContext(ctx)
+					if len(poolProviders) == 0 && strings.TrimSpace(provider) != "" {
+						poolProviders = []string{provider}
+					}
+					poolModel := routeModel
+					if strings.TrimSpace(poolModel) == "" {
+						poolModel = resultModel
+					}
+					chunk.Err = m.AnnotateMidStreamOverloadRetryAfter(ctx, poolProviders, poolModel, opts, auth.ID, chunk.Err)
+					if okAction && !isRequestTerminatedError(chunk.Err) && !isRequestStopError(chunk.Err) && !isAntigravityTerminalPolicyStopError(provider, chunk.Err) {
+						if isRequestScopedStop(action, okAction) {
+							chunk.Err = wrapRequestStopError(chunk.Err)
+						} else {
+							chunk.Err = wrapRequestScopedContinueError(chunk.Err)
+						}
 					}
 				}
 			}

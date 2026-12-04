@@ -293,6 +293,8 @@ type Response struct {
 type StreamChunk struct {
 	// Payload is the raw provider chunk payload.
 	Payload []byte
+	// PayloadError is the failure encoded in Payload. A later Err can close the stream.
+	PayloadError error
 	// Incomplete reports that the upstream stream ended in an incomplete terminal state
 	// (e.g., response.incomplete) even if protocol translation mapped it to a normal chunk.
 	Incomplete bool
