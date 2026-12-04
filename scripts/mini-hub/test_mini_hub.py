@@ -27,9 +27,9 @@ HUBCTL = load_module("mini_hub_ctl", "hubctl.py")
 SAMPLE_MODELS = {
     "data": [
         {"id": "claude-opus-5-5", "owned_by": "anthropic"},
-        {"id": "claude-sonnet-5-5-high", "owned_by": "antigravity"},
-        {"id": "gemini-4-argon-high", "owned_by": "antigravity"},
-        {"id": "gemini-3.1-flash-image", "owned_by": "antigravity"},
+        {"id": "gemini-2.5-pro", "owned_by": "vertex"},
+        {"id": "gemini-retired", "owned_by": "antigravity"},
+        {"id": "gemini-3.1-flash-image", "owned_by": "vertex"},
         {"id": "gpt-6.1-sol", "owned_by": "openai"},
         {"id": "gpt-image-2.5", "owned_by": "openai"},
         {"id": "grok-4.7", "owned_by": "xai"},
@@ -99,7 +99,7 @@ class MiniHubHelpersTest(unittest.TestCase):
             opencode = json.loads((home / ".opencode-hub/opencode.json").read_text())
             self.assertEqual(
                 set(opencode["provider"]),
-                {"cliproxy-claude", "cliproxy-codex", "cliproxy-gemini", "cliproxy-xai", "cliproxy-kimi", "cliproxy-meta"},
+                {"cliproxy-claude", "cliproxy-codex", "cliproxy-xai", "cliproxy-kimi", "cliproxy-meta"},
             )
             self.assertEqual(opencode["mcp"]["linear"], {"type": "remote", "url": "https://mcp.linear.app/mcp", "enabled": True})
             self.assertEqual(opencode["mcp"]["playwright"], {"type": "local", "command": ["npx", "@playwright/mcp@latest"], "enabled": True})
@@ -133,6 +133,10 @@ class MiniHubHelpersTest(unittest.TestCase):
             commands = home / ".local/bin"
             config.mkdir(parents=True)
             (config / "client.json").write_text(json.dumps({"base_url": "http://127.0.0.1:8317", "api_key": "k"}))
+            state.mkdir(parents=True)
+            commands.mkdir(parents=True)
+            (state / "hubctl.py").write_text("#!/usr/bin/env python3\n")
+            (commands / "agy-hub").symlink_to(state / "hubctl.py")
             codex_cfg = home / ".codex-hub/config.toml"
             codex_cfg.parent.mkdir(parents=True)
             codex_cfg.write_text('custom = true\n')
@@ -144,7 +148,8 @@ class MiniHubHelpersTest(unittest.TestCase):
 
             self.assertEqual(codex_cfg.read_text(), 'custom = true\n')
             self.assertTrue((commands / "grok-hub").is_symlink())
-            self.assertTrue((commands / "agy-hub").is_symlink())
+            self.assertFalse((commands / "agy-hub").exists())
+            self.assertFalse((commands / "agy-hub").is_symlink())
             self.assertTrue((commands / "opencode-hub").is_symlink())
             self.assertTrue((commands / "muse-hub").is_symlink())
 
@@ -181,12 +186,6 @@ class MiniHubHelpersTest(unittest.TestCase):
                 self.assertEqual(gemini_env["GEMINI_API_KEY"], "tok-123")
                 self.assertNotIn("GOOGLE_API_KEY", gemini_env)
                 self.assertNotIn("GOOGLE_GENAI_USE_VERTEXAI", gemini_env)
-
-                agy_env = HUBCTL.build_client_env("agy", client, base_env)
-                self.assertEqual(agy_env["GOOGLE_GEMINI_BASE_URL"], "https://mini.tailnet.ts.net:8317")
-                self.assertEqual(agy_env["GEMINI_API_KEY"], "tok-123")
-                self.assertNotIn("GOOGLE_API_KEY", agy_env)
-                self.assertNotIn("AGY_ADC_AUTH", agy_env)
 
                 kimi_env = HUBCTL.build_client_env("kimi", client, base_env)
                 self.assertEqual(kimi_env["KIMI_CODE_HOME"], str(home / ".kimi-hub"))
@@ -271,8 +270,19 @@ class MiniHubHelpersTest(unittest.TestCase):
                 "[providers.cliproxy]\n"
                 'type = "openai_legacy"\n'
                 'base_url = "https://old.tailnet.ts.net:8317/v1"\n'
-                'api_key_env = "KIMI_API_KEY"\n'
+                'api_key_env = "KIMI_API_KEY"\n\n'
+                '[models."custom-kimi"]\n'
+                'provider = "custom"\n'
+                'model = "custom-kimi"\n\n'
+                'display_name = """Custom\n\n\nKimi"""\n\n'
+                '[models."gemini-4-neon-xhigh"]\n'
+                'provider = "cliproxy"\n'
+                'model = "gemini-4-neon-xhigh"\n'
+                "max_context_size = 262144\n"
             )
+            grok_cache = home / ".grok-hub/models_cache.json"
+            grok_cache.parent.mkdir(parents=True)
+            grok_cache.write_text('{"models": ["gemini-4-neon-xhigh"]}\n')
             # Pre-create an empty 0-byte Antigravity mcp_config.json to ensure empty files merge cleanly.
             agy_mcp_path = home / ".gemini/config/mcp_config.json"
             agy_mcp_path.parent.mkdir(parents=True)
@@ -293,9 +303,11 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertIn("my-local-ollama", opencode["provider"])
             self.assertNotIn("cliproxy-stale", opencode["provider"])
             self.assertIn("claude-opus-5-5", opencode["provider"]["cliproxy-claude"]["models"])
-            self.assertIn("claude-sonnet-5-5-high", opencode["provider"]["cliproxy-claude"]["models"])
-            self.assertIn("gemini-4-argon-high", opencode["provider"]["cliproxy-gemini"]["models"])
+            self.assertIn("gemini-2.5-pro", opencode["provider"]["cliproxy-gemini"]["models"])
+            self.assertEqual(opencode["provider"]["cliproxy-gemini"]["name"], "Mini hub (Gemini / Vertex)")
             self.assertNotIn("gemini-3.1-flash-image", opencode["provider"]["cliproxy-gemini"]["models"])
+            self.assertNotIn("gemini-retired", opencode["provider"]["cliproxy-gemini"]["models"])
+            self.assertNotIn("cliproxy-antigravity", opencode["provider"])
             self.assertIn("gpt-6.1-sol", opencode["provider"]["cliproxy-codex"]["models"])
             self.assertNotIn("gpt-image-2.5", opencode["provider"]["cliproxy-codex"]["models"])
             self.assertIn("grok-4.7", opencode["provider"]["cliproxy-xai"]["models"])
@@ -305,6 +317,7 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertIn("custom-mcp", opencode["mcp"])
             self.assertIn("supabase", opencode["mcp"])
             self.assertNotIn("tok-sync", opencode_path.read_text())
+            self.assertFalse(grok_cache.exists())
 
             claude_mcps = json.loads((home / ".claude-hub/.claude.json").read_text())["mcpServers"]
             self.assertNotIn("linear", claude_mcps)
@@ -325,6 +338,10 @@ class MiniHubHelpersTest(unittest.TestCase):
             kimi_toml = kimi_path.read_text()
             self.assertIn('default_model = "custom-kimi"', kimi_toml)
             self.assertIn("[providers.custom]", kimi_toml)
+            self.assertIn('[models."custom-kimi"]', kimi_toml)
+            self.assertIn('display_name = """Custom\n\n\nKimi"""', kimi_toml)
+            self.assertNotIn('[models."gemini-4-neon-xhigh"]', kimi_toml)
+            self.assertNotIn('[models."gemini-retired"]', kimi_toml)
             self.assertIn('type = "openai"', kimi_toml)
             self.assertNotIn('type = "openai_legacy"', kimi_toml)
             self.assertIn('base_url = "https://mini.tailnet.ts.net:8317/v1"', kimi_toml)
@@ -337,30 +354,59 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertEqual(muse_cfg["model"], "muse-spark-1.3")
             self.assertEqual(muse_cfg["mcpServers"]["linear"], {"type": "streamable-http", "url": "https://mcp.linear.app/mcp"})
 
-    def test_agy_mode_switches_cleanly_and_preserves_other_settings(self):
+    def test_kimi_sync_replaces_retired_default_and_preserves_model_alias(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".kimi-hub/config.toml"
+            config.parent.mkdir()
+            custom_model = (
+                '[models.work]\n'
+                'provider = "cliproxy"\n'
+                'model = "kimi-k3.1-pro"\n'
+                'display_name = """Model notes\n'
+                '[models.ghost]\n'
+                'provider = "cliproxy"\n'
+                'model = "ghost"\n'
+                '"""\n'
+            )
+            config.write_text(
+                "default_model = 'retired'\n\n"
+                "[models.retired]\n"
+                "provider = 'cliproxy'\n"
+                "model = 'retired'\n\n"
+                + custom_model
+            )
+
+            client = {"base_url": "https://mini.tailnet.ts.net:8317", "api_key": "tok-sync"}
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=home, STATE=home), \
+                    patch.object(HUBCTL, "request", return_value=SAMPLE_MODELS), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                HUBCTL.sync_clients(client)
+
+            updated = config.read_text()
+            self.assertIn(custom_model, updated)
+            self.assertNotIn("[models.retired]", updated)
+            self.assertIn('default_model = "kimi-k3.1-pro"', updated)
+
+    def test_agy_mode_restores_native_account_and_preserves_other_settings(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
             config = home / ".config/cliproxyapi-mini"
             state = home / ".local/share/cliproxyapi-mini"
             config.mkdir(parents=True)
             state.mkdir(parents=True)
-            (config / "mcp-servers.json").write_text((ROOT / "mcp-servers.json").read_text())
             agy_settings = home / ".gemini/antigravity-cli/settings.json"
             agy_settings.parent.mkdir(parents=True)
-            agy_settings.write_text(json.dumps({"colorScheme": "tokyo night"}))
+            agy_settings.write_text(json.dumps({"modelProvider": "gemini", "colorScheme": "tokyo night"}))
 
             with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state), \
                     contextlib.redirect_stdout(io.StringIO()):
-                HUBCTL.set_agy_mode("hub")
-                data = json.loads(agy_settings.read_text())
-                self.assertEqual(data["modelProvider"], "gemini")
-                self.assertEqual(data["colorScheme"], "tokyo night")
-                self.assertTrue((home / ".gemini/config/mcp_config.json").exists())
-
                 HUBCTL.set_agy_mode("account")
                 data = json.loads(agy_settings.read_text())
                 self.assertNotIn("modelProvider", data)
                 self.assertEqual(data["colorScheme"], "tokyo night")
+                self.assertNotIn("antigravity", HUBCTL.LOGIN_PROVIDERS)
+                self.assertNotIn("agy-hub", HUBCTL.WRAPPER_NAMES)
 
     def test_named_client_export_and_revoke_uses_etag_and_never_prints_keys(self):
         with tempfile.TemporaryDirectory() as temporary:

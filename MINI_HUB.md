@@ -1,6 +1,6 @@
 # Personal Mac mini hub
 
-This fork tracks CLIProxyAPI **v8.1.2**. The `mini-hub` branch adds
+This fork tracks CLIProxyAPI **v8.1.15**. The `mini-hub` branch adds
 `soonest-reset-first` routing and a native macOS installer. Upstream remains the
 `upstream` remote; the unmodified upstream branch is `main`.
 
@@ -54,7 +54,6 @@ claude-hub
 codex-hub
 grok-hub
 gemini-hub
-agy-hub
 kimi-hub
 opencode-hub
 muse-hub
@@ -73,7 +72,7 @@ installation. Codex uses Responses + WebSockets with `CLIPROXY_API_KEY`; Grok
 uses `GROK_XAI_API_BASE_URL` / `GROK_MODELS_BASE_URL` + `XAI_API_KEY`; Gemini
 uses `GOOGLE_GEMINI_BASE_URL` + `GEMINI_API_KEY`; Kimi (`kimi-code`) uses
 `KIMI_CODE_HOME` + `KIMI_API_KEY` (`type = "openai"`); OpenCode exposes all
-active hub provider groups (`claude`, `codex`, `antigravity`/`gemini`, `xai`,
+active hub provider groups (`claude`, `codex`, `gemini`/`vertex`, `xai`,
 `kimi`, `meta`, etc.) via `{env:CLIPROXY_API_KEY}`; Muse Code (`muse-hub`)
 injects `META_API_KEY` and per-run `-c endpoint_transport.base_url=...` /
 `-c endpoint_transport.auth="bearer"` overrides without modifying
@@ -82,28 +81,30 @@ injects hub environment variables for all providers (including OpenAI,
 Anthropic, Gemini, xAI, Kimi, and Meta/Muse SDKs) directly into a child process
 without printing keys.
 
-Antigravity CLI (`agy`) always reads `~/.gemini/antigravity-cli/settings.json`
-rather than a separate config directory. Opt into hub routing on a machine with
-`hubctl agy-mode hub` (sets `"modelProvider": "gemini"`), then launch `agy-hub`.
-Switch back to native Google sign-in anytime with `hubctl agy-mode account`.
+Do not proxy Google Antigravity OAuth through CLIProxyAPI (Google Antigravity's
+Terms of Service prohibit third-party proxies/tools with Antigravity OAuth).
+Use Antigravity natively via official `agy` / `agy acp` (check or restore
+native sign-in with `hubctl agy-mode status` / `hubctl agy-mode account`). For
+Gemini models on the hub, import a Google Cloud Vertex AI service account via
+`hubctl import-vertex /path/to/service-account.json`.
 
 Default MCP servers live in `~/.config/cliproxyapi-mini/mcp-servers.json`
 (seeded from `scripts/mini-hub/mcp-servers.json` and included in `export-client`
-bundles; inspect with `hubctl mcp`). Run `hubctl sync-clients` after adding new
-providers, editing `mcp-servers.json`, or changing the hub URL to populate
-`~/.opencode-hub/opencode.json` and `~/.kimi-hub/config.toml` from `/v1/models`,
-keep `~/.codex-hub/config.toml` in sync, and non-destructively merge the
-default MCP servers into every client CLI (`claude-hub`, `codex-hub`,
-`grok-hub`, `gemini-hub`, `kimi-hub`, `opencode-hub`, `muse-hub` via
+bundles; inspect with `hubctl mcp`). Run `hubctl sync-clients` after adding or
+removing providers, editing `mcp-servers.json`, or changing the hub URL to
+populate `~/.opencode-hub/opencode.json` and prune/sync `~/.kimi-hub/config.toml`
+from `/v1/models`, clear stale `~/.grok-hub/models_cache.json`, keep
+`~/.codex-hub/config.toml` in sync, and non-destructively merge the default MCP
+servers into every client CLI (`claude-hub`, `codex-hub`, `grok-hub`,
+`gemini-hub`, `kimi-hub`, `opencode-hub`, `muse-hub` via
 `~/.config/muse/settings.json`, and Antigravity
 `~/.gemini/config/mcp_config.json`).
 
-Add any built-in provider on the Mini hub with `hubctl login <provider>`:
+Add any supported provider on the Mini hub with `hubctl login <provider>`:
 
 ```sh
 hubctl login claude
 hubctl login codex          # add --browser for browser OAuth instead of device flow
-hubctl login antigravity
 hubctl login xai
 hubctl login kimi-ai        # or: hubctl login kimi
 hubctl login meta
@@ -167,6 +168,9 @@ after installation; the installed private configuration still contains the
 access key. The exported helper supports macOS and Linux clients; the native
 server installer requires macOS.
 
+To update an existing client, run `python3 scripts/mini-hub/install.py --helpers`
+from the updated fork. Then run `hubctl sync-clients` and `hubctl status`.
+
 On iPhone, connect Tailscale and open the hub's `/management.html` in Safari.
 Claude Code and Codex still run on the Mini or laptop. An app such as T3 Code
 must point its provider-hosting machine at these hub configurations. The phone
@@ -196,7 +200,7 @@ configuration; its direct ChatGPT sign-in does not select this proxy.
 - The proxy binds to `127.0.0.1`, authenticates API and management traffic with
   separate random keys, and trusts forwarding headers only from localhost.
   Logs rotate within 128 MB; full request logging and profiling are disabled.
-- Management Center **v1.29.1** is pinned with a SHA-256 check for fresh installs.
+- Management Center **v1.29.5** is pinned with a SHA-256 check for fresh installs.
   Existing panel files are retained on reinstallation.
 
 Account ordering requires useful headers from the provider. Until those arrive,

@@ -68,9 +68,6 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 	return picked, errPick
 }
 
-// Prefer the weekly window, then a shorter window when no weekly reset is
-// supplied. Relative reset times are anchored to the observation, never now.
-// Malformed, expired, implausible, or stale watermarks do not affect ordering.
 func subscriptionReset(quota QuotaState, provider string, now time.Time) time.Time {
 	if quota.ObservedAt.IsZero() || quota.ObservedAt.After(now.Add(time.Minute)) || now.Sub(quota.ObservedAt) > resetObservationMaxAge {
 		return time.Time{}

@@ -27,18 +27,20 @@ CONFIG = USER_DIR / ".config/cliproxyapi-mini"
 STATE = USER_DIR / ".local/share/cliproxyapi-mini"
 COMMANDS = USER_DIR / ".local/bin"
 LABEL = "com.vahaah.cliproxyapi-mini"
-PANEL_URL = "https://github.com/router-for-me/Cli-Proxy-API-Management-Center/releases/download/v1.29.1/management.html"
-PANEL_SHA256 = "30df9503402af03e04affb55920458c13139a07757c8428fc845299876d19c43"
+PANEL_URL = "https://github.com/router-for-me/Cli-Proxy-API-Management-Center/releases/download/v1.29.5/management.html"
+PANEL_SHA256 = "d072c8de222dae4e3d4d0469d91e432e51574ee292e6e128df23f196d39da94a"
 CLIENT_COMMANDS = (
     "hubctl",
     "claude-hub",
     "codex-hub",
     "grok-hub",
     "gemini-hub",
-    "agy-hub",
     "kimi-hub",
     "opencode-hub",
     "muse-hub",
+)
+OBSOLETE_CLIENT_COMMANDS = (
+    "agy-hub",
 )
 DEFAULT_KIMI_MODELS = (
     "kimi-k3.1-pro",
@@ -321,19 +323,6 @@ def default_opencode_config(base_url, mcp_servers=None):
                     "gpt-6-luna": {"name": "GPT-6 Luna"},
                 },
             },
-            "cliproxy-gemini": {
-                "npm": "@ai-sdk/google",
-                "name": "Mini hub (Antigravity / Gemini)",
-                "options": {
-                    "baseURL": base + "/v1beta",
-                    "apiKey": "{env:CLIPROXY_API_KEY}",
-                },
-                "models": {
-                    "gemini-4-argon-high": {"name": "Gemini 4 Argon High"},
-                    "gemini-3.8-flash-high": {"name": "Gemini 3.8 Flash High"},
-                    "gemini-3-flash": {"name": "Gemini 3 Flash"},
-                },
-            },
             "cliproxy-xai": {
                 "npm": "@ai-sdk/openai",
                 "name": "Mini hub (xAI / Grok)",
@@ -454,14 +443,18 @@ def install_clients(client):
     muse_settings = USER_DIR / ".config/muse/settings.json"
     if mcp_servers and not muse_settings.exists():
         json_write(muse_settings, {"schema_version": 1, "mcpServers": render_muse_mcp(mcp_servers)})
+    target = STATE / "hubctl.py"
     for name in CLIENT_COMMANDS:
         destination = COMMANDS / name
-        target = STATE / "hubctl.py"
         if destination.is_symlink() and destination.resolve() == target.resolve():
             continue
         if destination.exists() or destination.is_symlink():
             raise SystemExit(f"Refusing to replace existing command: {destination}")
         destination.symlink_to(target)
+    for name in OBSOLETE_CLIENT_COMMANDS:
+        destination = COMMANDS / name
+        if destination.is_symlink() and destination.resolve() == target.resolve():
+            destination.unlink()
 
 
 def install_tailscale_login(launch_dir, logs, start=True):

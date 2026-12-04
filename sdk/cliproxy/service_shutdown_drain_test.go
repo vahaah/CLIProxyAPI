@@ -14,8 +14,19 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executionregistry"
 )
+
+type shutdownDrainSelector struct {
+	coreauth.RoundRobinSelector
+	once    sync.Once
+	stopped chan struct{}
+}
+
+func (s *shutdownDrainSelector) Stop() {
+	s.once.Do(func() { close(s.stopped) })
+}
 
 func TestServiceShutdownRetainsHomeResourcesDuringHTTPDrain(t *testing.T) {
 	for _, tc := range []struct {
@@ -58,6 +69,7 @@ func TestServiceShutdownRetainsHomeResourcesDuringHTTPDrain(t *testing.T) {
 			releaseHandler := func() { releaseOnce.Do(func() { close(release) }) }
 			cfg := &config.Config{Host: "127.0.0.1", Port: port, ShutdownTimeoutSeconds: tc.budget}
 			cfg.Home.Enabled = true
+			selector := &shutdownDrainSelector{stopped: make(chan struct{})}
 			server := api.NewServer(cfg, nil, nil, "", api.WithRouterConfigurator(func(engine *gin.Engine, _ *handlers.BaseAPIHandler, _ *config.Config) {
 				engine.GET("/v8/management/drain-test", func(c *gin.Context) {
 					close(started)
@@ -66,6 +78,12 @@ func TestServiceShutdownRetainsHomeResourcesDuringHTTPDrain(t *testing.T) {
 					case <-upstream.Done():
 					case <-c.Request.Context().Done():
 					}
+					select {
+					case <-selector.stopped:
+						c.String(http.StatusServiceUnavailable, "selector stopped")
+						return
+					default:
+					}
 					if upstream.Err() != nil {
 						c.String(http.StatusServiceUnavailable, "Home resources canceled")
 						return
@@ -73,7 +91,7 @@ func TestServiceShutdownRetainsHomeResourcesDuringHTTPDrain(t *testing.T) {
 					c.String(http.StatusOK, "completed")
 				})
 			}))
-			service := &Service{cfg: cfg, server: server, homeRegistry: registry}
+			service := &Service{cfg: cfg, server: server, coreManager: coreauth.NewManager(nil, selector, nil), homeRegistry: registry}
 			serveDone := make(chan error, 1)
 			go func() { serveDone <- server.Start() }()
 			t.Cleanup(func() {

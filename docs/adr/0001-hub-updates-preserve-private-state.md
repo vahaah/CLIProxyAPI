@@ -60,6 +60,8 @@ Go regression checks separately establish request, authentication, and quota sel
 Run `python3 formal/check_upstream_sync.py`, `go test ./...`, and the quota routing race tests.
 Run `astack check proof` against the fixed pre-update commit.
 The negative control makes Install replace the existing configuration and must violate PrivateStatePreserved.
+The translator check accepts files from the merge with upstream.
+For a file that upstream changed, the check also accepts the exact upstream version.
 
 ## Consequences
 
