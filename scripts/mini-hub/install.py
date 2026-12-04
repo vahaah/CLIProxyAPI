@@ -35,10 +35,12 @@ CLIENT_COMMANDS = (
     "codex-hub",
     "grok-hub",
     "gemini-hub",
-    "agy-hub",
     "kimi-hub",
     "opencode-hub",
     "muse-hub",
+)
+OBSOLETE_CLIENT_COMMANDS = (
+    "agy-hub",
 )
 DEFAULT_KIMI_MODELS = (
     "kimi-k3.1-pro",
@@ -321,19 +323,6 @@ def default_opencode_config(base_url, mcp_servers=None):
                     "gpt-6-luna": {"name": "GPT-6 Luna"},
                 },
             },
-            "cliproxy-gemini": {
-                "npm": "@ai-sdk/google",
-                "name": "Mini hub (Antigravity / Gemini)",
-                "options": {
-                    "baseURL": base + "/v1beta",
-                    "apiKey": "{env:CLIPROXY_API_KEY}",
-                },
-                "models": {
-                    "gemini-4-argon-high": {"name": "Gemini 4 Argon High"},
-                    "gemini-3.8-flash-high": {"name": "Gemini 3.8 Flash High"},
-                    "gemini-3-flash": {"name": "Gemini 3 Flash"},
-                },
-            },
             "cliproxy-xai": {
                 "npm": "@ai-sdk/openai",
                 "name": "Mini hub (xAI / Grok)",
@@ -454,14 +443,18 @@ def install_clients(client):
     muse_settings = USER_DIR / ".config/muse/settings.json"
     if mcp_servers and not muse_settings.exists():
         json_write(muse_settings, {"schema_version": 1, "mcpServers": render_muse_mcp(mcp_servers)})
+    target = STATE / "hubctl.py"
     for name in CLIENT_COMMANDS:
         destination = COMMANDS / name
-        target = STATE / "hubctl.py"
         if destination.is_symlink() and destination.resolve() == target.resolve():
             continue
         if destination.exists() or destination.is_symlink():
             raise SystemExit(f"Refusing to replace existing command: {destination}")
         destination.symlink_to(target)
+    for name in OBSOLETE_CLIENT_COMMANDS:
+        destination = COMMANDS / name
+        if destination.is_symlink() and destination.resolve() == target.resolve():
+            destination.unlink()
 
 
 def install_tailscale_login(launch_dir, logs, start=True):
