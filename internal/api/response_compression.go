@@ -173,9 +173,6 @@ type responseCompressorPool interface {
 	Put(any)
 }
 
-// responseCompressorPools reuse encoders across responses. The default zstd encoder keeps an
-// 8 MiB window and its buffers (about 18 MB per stream); a 1 MiB window with lower encoder
-// memory loses little ratio on API responses, which are far smaller than the window.
 var responseCompressorPools = map[string]responseCompressorPool{
 	"zstd": &sync.Pool{New: func() any {
 		encoder, errNewWriter := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithWindowSize(1<<20), zstd.WithLowerEncoderMem(true))
@@ -188,7 +185,6 @@ var responseCompressorPools = map[string]responseCompressorPool{
 	"gzip": &sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }},
 }
 
-// newResponseCompressor takes a pooled encoder writing to dst, or nil when none can be created.
 func newResponseCompressor(encoding string, dst io.Writer) responseCompressor {
 	pool := responseCompressorPools[encoding]
 	if pool == nil {
@@ -402,8 +398,6 @@ func (w *responseCompressionWriter) finish() {
 				log.Errorf("close response compression encoder: %v", errClose)
 			}
 		}
-		// Drop the response writer reference before pooling the encoder, and fail later writes
-		// instead of sending them uncompressed under Content-Encoding.
 		w.compressor.Reset(io.Discard)
 		responseCompressorPools[w.encoding].Put(w.compressor)
 		w.compressor = nil

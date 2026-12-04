@@ -56,10 +56,6 @@ var claudeCodeSubclientByEntrypoint = map[string]string{
 	"claude-coworker-terminal":  "claude-coworker-terminal",
 }
 
-// Only product surfaces with verified 2.1.220+ wire behavior are eligible for
-// pass-through by default. Other first-party-looking entrypoints are cloaked
-// until their CPA-reachable request shape has been captured and reviewed, or
-// until they are allowlisted in header-defaults.native-entrypoints.
 var nativeClaudeEntrypoints = map[string]bool{
 	"cli":           true,
 	"sdk-cli":       true,

@@ -2802,9 +2802,6 @@ func TestResponsesUpstreamErrorBodyDrivesExposure(t *testing.T) {
 			body:   `{"error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"too long"}}`,
 			want:   true,
 		},
-		// Credential and transport failures stay silent: the client just
-		// reconnects, and a fresh socket already implies a full context resend.
-		// Terminal 429 / quota / model-cooldown errors are exposed once failover ends.
 		{name: "unauthorized", status: http.StatusUnauthorized, body: "invalid token"},
 		{name: "payment required", status: http.StatusPaymentRequired, body: "insufficient credits"},
 		{name: "forbidden", status: http.StatusForbidden, body: "forbidden"},
@@ -7641,7 +7638,6 @@ func TestResponsesWebsocketWriterWritePing(t *testing.T) {
 		defer func() { _ = conn.Close() }()
 
 		writer := newResponsesWebsocketWriter(conn)
-		// A background Ping must skip rather than block behind an active data write.
 		writer.writeMu.Lock()
 		pingDone := make(chan error, 1)
 		go func() { pingDone <- writer.writePing() }()
@@ -7823,7 +7819,6 @@ func TestResponsesWebsocketWriterCloseInterruptsBlockedPing(t *testing.T) {
 				serverConnCh <- conn
 			}()
 
-			// Drain the HTTP 101 Switching Protocols response on the client side of the pipe.
 			buf := make([]byte, 512)
 			if _, errRead := clientRaw.Read(buf); errRead != nil {
 				t.Fatalf("read upgrade response: %v", errRead)

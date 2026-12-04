@@ -1,9 +1,3 @@
-// Package openai provides utilities to translate OpenAI Chat Completions
-// request JSON into OpenAI Responses API request JSON using gjson/ojson.
-// It supports tools, multimodal text/image inputs, and Structured Outputs.
-// The package handles the conversion of OpenAI API requests into the format
-// expected by the OpenAI Responses API, including proper mapping of messages,
-// tools, and generation parameters.
 package chat_completions
 
 import (
@@ -692,7 +686,6 @@ func shortenNameIfNeeded(name string) string {
 	return sanitized[:limit]
 }
 
-// customToolDefinition accepts both Chat Completions and Responses declarations.
 func customToolDefinition(tool ojson.Result) ojson.Result {
 	if custom := tool.Get("custom"); custom.IsObject() {
 		return custom

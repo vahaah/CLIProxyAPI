@@ -27,7 +27,6 @@ func TestResponsesLocalInterruptRetainsClaimedFrameAfterEnd(t *testing.T) {
 	default:
 		t.Fatal("claimed frame was silently dropped by end()")
 	}
-	// The claim must stay spent: nothing is queued twice.
 	select {
 	case frame := <-local.framesChan():
 		t.Fatalf("unexpected second frame: %s", frame)

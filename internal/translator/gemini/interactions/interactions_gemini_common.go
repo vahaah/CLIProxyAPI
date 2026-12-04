@@ -538,7 +538,6 @@ func geminiPartFileData(part ojson.Result) ojson.Result {
 
 func ConvertGeminiResponseToInteractionsStream(ctx context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) [][]byte {
 	_ = ctx
-	// Vertex stream paths pass SSE lines, while the Gemini executor passes bare payloads.
 	rawJSON = bytes.TrimSpace(rawJSON)
 	if after, ok := bytes.CutPrefix(rawJSON, []byte("data:")); ok {
 		rawJSON = bytes.TrimSpace(after)

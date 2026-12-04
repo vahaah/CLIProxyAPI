@@ -337,7 +337,6 @@ func TestServerRejectsIncompleteUnauthenticatedRequestBodiesPromptly(t *testing.
 				})
 			}
 
-			// Verify authenticated requests and /healthz still work and capture bodies on errors.
 			httpClient := &http.Client{Timeout: 2 * time.Second}
 			healthResp, errHealth := httpClient.Get("http://" + addr + "/healthz")
 			if errHealth != nil {

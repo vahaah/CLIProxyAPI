@@ -11,14 +11,8 @@ const (
 	ABIVersion uint32 = 1
 	// SchemaVersion tracks the RPC JSON contract exchanged at plugin.register.
 	// Version 2 adds request lifecycle completion and active request termination.
-	// Version 3 omits OriginalRequest/RequestBody on payload stream chunks
-	// (ChunkIndex >= 0); those fields remain on StreamChunkHeaderInitIndex only.
 	// Plugins that still need per-chunk request bodies should keep schema_version < 3.
-	// Version 4 adds upstream WebSocket response event observation.
-	// Version 5 omits HistoryChunks on payload stream chunks (ChunkIndex >= 0);
-	// those fields remain on StreamChunkHeaderInitIndex only. Plugins that still need
-	// per-chunk history chunks should keep schema_version < 5.
-	// Version 6 preserves raw JSON bodies for plugin management responses.
+	// Plugins that still need per-chunk history chunks should keep schema_version < 5.
 	// Plugins that still require HTML entity escaping on JSON response strings
 	// should keep schema_version < 6.
 	// Version 7 lets request interceptors opt out of receiving the request body
@@ -209,22 +203,6 @@ type Envelope struct {
 	Error  *Error          `json:"error,omitempty"`
 }
 
-// Error carries a structured plugin failure across RPC envelopes and stream
-// error_detail callbacks (host.stream.emit and host.stream.close).
-//
-// Routing and cooldown behavior is controlled by HTTPStatus, RetryAfterSeconds,
-// CredentialScoped, and the recognized ErrorCode* values in Code:
-//   - CredentialScoped: true (or Code: ErrorCodeCredentialQuota) on a 429 marks
-//     the entire credential as rate-limited across all of its models
-//     (reason "credential_quota") until RetryAfterSeconds or the quota backoff.
-//   - Code: ErrorCodeTransientRateLimit on a 429 cools only the reporting model
-//     until RetryAfterSeconds without marking quota exceeded.
-//   - Code: ErrorCodeRequestScoped, ErrorCodeStreamTruncated,
-//     ErrorCodeConnectionLifecycle, or ErrorCodeTransientTransport skips
-//     credential/model cooldown.
-//   - Code: ErrorCodeForceCooldown enforces cooldown even when cooling is disabled.
-//   - Code: ErrorCodeModelNotFound cools only the requested model as unsupported.
-//   - Code: ErrorCodeNotImplemented keeps count_tokens failures availability-neutral.
 type Error struct {
 	Code      string `json:"code"`
 	Message   string `json:"message"`

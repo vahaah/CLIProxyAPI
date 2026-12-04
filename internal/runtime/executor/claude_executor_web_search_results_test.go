@@ -142,9 +142,7 @@ func runClaudeWebSearchScenario(t *testing.T, cfg *config.Config, stream bool, r
 }
 
 const (
-	claudeWebSearchExecutorUser = `{"type":"message","role":"user","content":[{"type":"input_text","text":"search for q"}]}`
-	// The history as Codex stores it: the web_search_call has no results, while
-	// the assistant message keeps its web_search_result_location annotations.
+	claudeWebSearchExecutorUser    = `{"type":"message","role":"user","content":[{"type":"input_text","text":"search for q"}]}`
 	claudeWebSearchExecutorHistory = claudeWebSearchExecutorUser +
 		`,{"type":"web_search_call","id":"ws_srvtoolu_01abc","status":"completed","action":{"type":"search","query":"q"}},` +
 		`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"found two pages","annotations":[{"type":"web_search_result_location","url":"https://example.com/a","title":"A","cited_text":"found two pages","encrypted_index":"IDX_A"}]}]},` +

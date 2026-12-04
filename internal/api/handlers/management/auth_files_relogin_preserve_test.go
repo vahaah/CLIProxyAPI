@@ -415,8 +415,6 @@ func TestSaveTokenRecord_SubjectOnlyReloginKeepsEmailCredential(t *testing.T) {
 		t.Fatalf("write canonical credential: %v", errWrite)
 	}
 
-	// The upstream stops returning an email, so the record is named after
-	// the subject; its identity keys omit the missing email.
 	tokenStorage := &xai.TokenStorage{
 		AccessToken:  "new-token",
 		RefreshToken: "new-refresh",

@@ -1578,7 +1578,6 @@ func TestConvertClaudeRequestToCodex_MidConversationToolAdditions(t *testing.T) 
 		t.Fatalf("ConvertClaudeRequestToCodex returned error: %v", err)
 	}
 
-	// Top-level tools[] must include only non-deferred tools (Read) to preserve the prompt cache prefix.
 	topTools := ojson.GetBytesNoCopy(translated, "tools").Array()
 	if len(topTools) != 1 {
 		t.Fatalf("expected 1 top-level tool, got %d: %s", len(topTools), ojson.GetBytesNoCopy(translated, "tools").Raw)
@@ -1587,14 +1586,6 @@ func TestConvertClaudeRequestToCodex_MidConversationToolAdditions(t *testing.T) 
 		t.Fatalf("unexpected top-level tool name: %q", topTools[0].Get("name").String())
 	}
 
-	// Expected input items:
-	// 0: message (user: "Start task")
-	// 1: message (user: "<system-reminder>...")
-	// 2: additional_tools (developer: SubagentHandback, deferred_lookup)
-	// 3: function_call (call_1)
-	// 4: function_call_output (call_1)
-	// 5: additional_tools (developer: shortened longMCPTool, deferred after function_call_output)
-	// 6: message (user: "Finish up")
 	inputs := ojson.GetBytesNoCopy(translated, "input").Array()
 	if len(inputs) != 7 {
 		t.Fatalf("expected 7 input items, got %d: %s", len(inputs), ojson.GetBytesNoCopy(translated, "input").Raw)
@@ -1852,8 +1843,6 @@ func TestConvertClaudeRequestToCodex_ToolSearchDeferredLoadingPreservesPromptCac
 }
 
 func TestConvertClaudeRequestToCodex_RepeatedToolSearchAndLongMCPToolMapping(t *testing.T) {
-	// Two >64-char MCP tools that collide under shortenNameIfNeeded ("mcp__shared-long-server_deliver_final_subagent_handback_report"):
-	// eagerLongTool is non-deferred; deferredLongTool is deferred and inserted earlier in tools[] after discovery.
 	eagerLongTool := "mcp__shared-long-server-11111111-2222-3333-4444-555555555555_deliver_final_subagent_handback_report"
 	deferredLongTool := "mcp__shared-long-server-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee_deliver_final_subagent_handback_report"
 
@@ -1931,14 +1920,11 @@ func TestConvertClaudeRequestToCodex_RepeatedToolSearchAndLongMCPToolMapping(t *
 		t.Fatalf("after ConvertClaudeRequestToCodex error: %v", err)
 	}
 
-	// Top-level tools[] must stay byte-identical even when a colliding deferred tool is inserted earlier in tools[].
 	if gotBefore, gotAfter := ojson.GetBytesNoCopy(beforeOut, "tools").Raw, ojson.GetBytesNoCopy(afterOut, "tools").Raw; gotBefore != gotAfter {
 		t.Fatalf("top-level tools[] changed when colliding deferred tool was inserted:\nbefore: %s\nafter:  %s", gotBefore, gotAfter)
 	}
 
 	inputs := ojson.GetBytesNoCopy(afterOut, "input").Array()
-	// Count additional_tools items: only the first ToolSearch result should emit additional_tools;
-	// the second ToolSearch result references the same already-loaded tool and must not emit a duplicate additional_tools item.
 	var addToolsItems []ojson.Result
 	for _, item := range inputs {
 		if item.Get("type").String() == "additional_tools" {
@@ -1962,7 +1948,6 @@ func TestConvertClaudeRequestToCodex_RepeatedToolSearchAndLongMCPToolMapping(t *
 		t.Fatalf("expected deferred colliding tool to receive _1 suffix so eager tool keeps base name, got eager=%q deferred=%q", eagerShortName, deferredShortName)
 	}
 
-	// Verify the assistant tool_use for deferredLongTool and the response reverse map use the same shortened name.
 	if gotCallName := ojson.GetBytesNoCopy(afterOut, `input.#(call_id=="call_mcp_1").name`).String(); gotCallName != deferredShortName {
 		t.Fatalf("function_call name = %q, want %q", gotCallName, deferredShortName)
 	}
@@ -1973,7 +1958,6 @@ func TestConvertClaudeRequestToCodex_RepeatedToolSearchAndLongMCPToolMapping(t *
 	if gotOrig := revMap[eagerShortName]; gotOrig != eagerLongTool {
 		t.Fatalf("reverse map[%q] = %q, want %q", eagerShortName, gotOrig, eagerLongTool)
 	}
-	// Verify function_call_output.output also rewrote tool_reference.tool_name to the shortened name.
 	var ts1Output string
 	for _, item := range inputs {
 		if item.Get("type").String() == "function_call_output" && item.Get("call_id").String() == "call_ts_1" {
@@ -2101,15 +2085,6 @@ func TestConvertClaudeRequestToCodex_StandaloneToolReferenceAndSearchResultOrder
 	}
 
 	inputs := ojson.GetBytesNoCopy(out, "input").Array()
-	// Expected input sequence:
-	// 0: message ("before standalone ref")
-	// 1: additional_tools (WebSearch)
-	// 2: message ("between ref and search result")
-	// 3: additional_tools (WebFetch)
-	// 4: message ("after search result")
-	// 5: function_call (call_img_ref)
-	// 6: function_call_output (call_img_ref with input_image + shortened tool_reference input_text)
-	// 7: additional_tools (shortened longDeferredTool)
 	if len(inputs) != 8 {
 		t.Fatalf("expected 8 input items, got %d: %s", len(inputs), ojson.GetBytesNoCopy(out, "input").Raw)
 	}

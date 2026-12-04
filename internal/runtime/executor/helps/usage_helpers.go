@@ -629,8 +629,6 @@ func (r *UsageReporter) buildAdditionalModelRecord(model string, detail usage.De
 	rec := r.buildRecordForModel(model, detail, false, usage.Failure{})
 	rec.RequestID = uuid.NewString()
 	if rec.HomeSelection != nil {
-		// Split billing details do not represent another scheduled request.
-		// Mark them separately without changing the primary usage metadata.
 		selection := *rec.HomeSelection
 		selection.Additional = true
 		rec.HomeSelection = &selection
@@ -1219,6 +1217,7 @@ func (b *StreamUsageBuffer) observeGeminiFamilyStream(line []byte, allowResponse
 	root := util.ParseGJSONBytesNoCopy(payload)
 	var (
 		node           ojson.Result
+		nestedUsage    ojson.Result
 		candidatesNode ojson.Result
 		predsNode      ojson.Result
 	)
@@ -1237,8 +1236,8 @@ func (b *StreamUsageBuffer) observeGeminiFamilyStream(line []byte, allowResponse
 				val.ForEach(func(rk, rv ojson.Result) bool {
 					switch rk.String() {
 					case "usageMetadata", "usage_metadata":
-						if !node.Exists() {
-							node = rv
+						if !nestedUsage.Exists() {
+							nestedUsage = rv
 						}
 					case "candidates":
 						if !candidatesNode.Exists() {
@@ -1251,6 +1250,9 @@ func (b *StreamUsageBuffer) observeGeminiFamilyStream(line []byte, allowResponse
 		}
 		return true
 	})
+	if nestedUsage.Exists() {
+		node = nestedUsage
+	}
 	if candidatesNode.Exists() || predsNode.Exists() {
 		var artifactDetail usage.Detail
 		applyGeminiNodesArtifactsWithCounter(&artifactDetail, candidatesNode, predsNode, &b.geminiCallCounter)
@@ -1271,7 +1273,6 @@ func (b *StreamUsageBuffer) observeGeminiFamilyStream(line []byte, allowResponse
 	if b.ok {
 		update := detail
 		mergeStreamStructuredFields(&detail, b.detail, update)
-		// Explicit zero modality counts are authoritative, not absent fields.
 		for _, pair := range []struct {
 			dst **int64
 			src *int64
@@ -1345,7 +1346,6 @@ func (b *StreamUsageBuffer) ObserveOpenAIStream(line []byte) {
 			b.openAIExplicitImageCount = true
 		}
 		if usageOK && b.ok {
-			// Metadata-only frames do not replace the last token snapshot.
 			if !hasOpenAIStyleUsageTokenFields(usageNode) {
 				detail.InputTokens = b.detail.InputTokens
 				detail.OutputTokens = b.detail.OutputTokens
@@ -1706,9 +1706,6 @@ func ParseCodexUsageWithOutputItems(data []byte, itemsByIndex map[int64][]byte, 
 	} else if len(itemsByIndex) > 0 || len(fallback) > 0 {
 		applyResponsesCollectedOutputItemsUsage(&detail, itemsByIndex, fallback)
 	}
-	// When response.tool_usage.image_gen is present, CodexExecutor publishes a dedicated
-	// additional usage record for the image model (e.g. gpt-image-2) carrying ImageCount
-	// and ImageDetails; clear them on the orchestrator model record to avoid double-counting.
 	if hasOpenAIStyleUsageTokenFields(root.Get("response.tool_usage.image_gen")) {
 		detail.ImageCount = nil
 		detail.ImageDetails = nil
@@ -1862,8 +1859,6 @@ func applyOpenAIChatToolCallsUsage(detail *usage.Detail, root ojson.Result) {
 	}
 }
 
-// parseOpenAIStyleUsageWithCache keeps structured-only usage and cache metadata
-// consistent across Chat, Responses, and streaming entry points.
 func parseOpenAIStyleUsageWithCache(root, usageNode ojson.Result) (usage.Detail, bool) {
 	var detail usage.Detail
 	hasTokens := hasOpenAIStyleUsageTokenFields(usageNode)
@@ -2041,7 +2036,6 @@ func parseOpenAIStyleUsageNode(usageNode ojson.Result) usage.Detail {
 			return true
 		})
 	}
-	// Match original precedence: prompt_tokens_details first for cached_tokens, input_tokens_details first for structured fields & cache_creation_tokens.
 	if promptDetails.Exists() {
 		if c := promptDetails.Get("cached_tokens"); c.Exists() {
 			detail.CachedTokens = c.Int()
@@ -2363,8 +2357,6 @@ func applyResponsesOutputItemSliceUsage(detail *usage.Detail, items []ojson.Resu
 			detail.WebSearchRequests = usage.Int64Ptr(webSearchCalls)
 		}
 	} else if imageSearchCalls > 0 && detail.ToolUsageDetails.WebSearchCalls != nil && *detail.ToolUsageDetails.WebSearchCalls == 0 {
-		// xAI Image Search (id prefix "is_") is billed at the standard Web Search rate
-		// even when server_side_tool_usage_details.web_search_calls reports 0.
 		detail.ToolUsageDetails.WebSearchCalls = usage.Int64Ptr(imageSearchCalls)
 		detail.WebSearchRequests = usage.Int64Ptr(imageSearchCalls)
 	}
@@ -2478,8 +2470,6 @@ func ParseRequestImageDetails(requestPayload []byte, contentType ...string) *usa
 	return out
 }
 
-// parseMultipartImageDetails reads only small scalar attributes. File parts and
-// unrelated fields are drained without allocating another copy or temporary files.
 func parseMultipartImageDetails(payload []byte, boundary string) *usage.ImageDetails {
 	if boundary == "" {
 		return nil
@@ -2689,8 +2679,6 @@ func ParseXAIVideoUsage(requestPayload, responsePayload []byte) usage.Detail {
 	detail := ParseOpenAIUsage(responsePayload)
 	root := util.ParseGJSONBytesNoCopy(responsePayload)
 	reqRoot := util.ParseGJSONBytesNoCopy(requestPayload)
-	// Only attach video media attributes when a completed video output or usage is present,
-	// not on an initial async job creation response that only returns {"request_id":"..."}.
 	hasCompletedVideo := root.Get("usage").Exists() || root.Get("video").Exists() || root.Get("data").Exists() || root.Get("url").Exists() || strings.EqualFold(strings.TrimSpace(root.Get("status").String()), "completed")
 	if !hasCompletedVideo {
 		return detail
@@ -4180,8 +4168,6 @@ func StripUsageMetadataFromJSON(rawJSON []byte) ([]byte, bool) {
 		return rawJSON, false
 	}
 
-	// Fast single-allocation key rename when only one usageMetadata exists
-	// (avoids 2 full-buffer sjson copies on multi-MB 4K image chunks).
 	if topUsage.Exists() != respUsage.Exists() {
 		key := topUsageKey
 		if respUsage.Exists() {
@@ -4189,7 +4175,7 @@ func StripUsageMetadataFromJSON(rawJSON []byte) ([]byte, bool) {
 		}
 		if key.Raw == string(geminiUsageMetaMarker) && key.Index > 0 &&
 			key.Index+len(key.Raw) <= len(jsonBytes) {
-			keyPos := key.Index + 1 // Right after the selected key's opening quote.
+			keyPos := key.Index + 1
 			out := make([]byte, 0, len(jsonBytes)+3)
 			out = append(out, jsonBytes[:keyPos]...)
 			out = append(out, "cpaUsageMetadata"...)

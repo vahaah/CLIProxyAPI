@@ -56,11 +56,9 @@ type codexWebsocketSession struct {
 
 	reqMu sync.Mutex
 
-	connMu sync.Mutex
-	// recoverTransport (under connMu): the current turn belongs to a downstream websocket,
-	// so a transport loss ends the turn but not the downstream socket.
+	connMu                    sync.Mutex
 	recoverTransport          bool
-	turnContext               context.Context // attempt context of the current downstream turn
+	turnContext               context.Context
 	conn                      *websocket.Conn
 	connCloser                *websocketConnectionCloser
 	wsURL                     string
@@ -84,16 +82,8 @@ type codexWebsocketSession struct {
 	terminalConn *websocket.Conn
 	terminalErr  error
 
-	responseStateConn   *websocket.Conn
-	terminalResponseIDs map[string]struct{}
-	// activeResponseID is the newest response known to run, or to have run,
-	// on responseStateConn. The read loop sets it on response.created and on
-	// the terminal event of that same response, before the payload is
-	// delivered downstream. activeResponseTerminal then tells an interrupt
-	// snapshot that the turn already ended even while its read channel is
-	// still awaiting teardown. A duplex socket may also reject a queued
-	// create while another response runs; only the matching id ends the
-	// active response. An empty id means no response.created was seen yet.
+	responseStateConn      *websocket.Conn
+	terminalResponseIDs    map[string]struct{}
 	activeResponseID       string
 	activeResponseTerminal bool
 	duplexPendingCreates   int
@@ -736,7 +726,6 @@ func (s *codexWebsocketSession) notifyUpstreamDisconnect(err error) {
 		return
 	}
 	if cliproxyexecutor.IsUpstreamWebsocketTurnError(err) {
-		// The active turn reports it; an idle loss ends no turn and keeps the downstream socket.
 		return
 	}
 	s.upstreamDisconnectOnce.Do(func() {
@@ -906,8 +895,6 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 			}
 			invalidated := false
 			if cliproxyexecutor.IsUpstreamWebsocketTurnError(errRead) {
-				// Drop the dead connection before the turn error is visible, so the next
-				// create reconnects instead of writing to it.
 				invalidate()
 				invalidated = true
 			}
@@ -1127,7 +1114,6 @@ func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithNotify(sess *codexWe
 	}
 	if lifecycle != nil {
 		if owner, ok := lifecycle.(interface{ EndWebsocketTurn(context.Context, string) }); ok && cliproxyexecutor.IsUpstreamWebsocketTurnError(err) {
-			// The lost turn's attempt must survive to deliver its error to the client.
 			owner.EndWebsocketTurn(turnContext, reason)
 		} else {
 			lifecycle.End(reason)

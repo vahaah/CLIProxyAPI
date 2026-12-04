@@ -1549,13 +1549,11 @@ func TestFailFromErrorsCarriesRequestScopedCode(t *testing.T) {
 		t.Fatalf("cooldown action rule must set fail.Code=%q, got %+v", usage.FailureForceCooldownCode, failCooldown)
 	}
 
-	// A configured cooldown rule must also override an error that intrinsically implements RequestScopedError.
 	reqScopedForceCool := cliproxyauth.NewRequestScopedError("force_cool_marker", http.StatusBadRequest)
 	if failOverride := reporter.failFromErrors(context.Background(), reqScopedForceCool); failOverride.Code != usage.FailureForceCooldownCode {
 		t.Fatalf("cooldown rule must override intrinsic RequestScopedError: got %+v", failOverride)
 	}
 
-	// Mutating the caller's slice after NewUsageReporter must not affect the reporter's snapshot.
 	rules[0].Match[0] = "mutated_after_creation"
 	failIsolated := reporter.failFromErrors(context.Background(), errNotFound)
 	if failIsolated.Code != usage.FailureRequestScopedCode {
@@ -1580,8 +1578,6 @@ func TestFailFromErrorsCarriesRequestScopedCode(t *testing.T) {
 	}
 	ctxWithCfg := cliproxyauth.WithRequestScopedErrorConfig(context.Background(), cfg)
 	oauthReporter := NewUsageReporter(ctxWithCfg, "codex", "gpt-5.4", oauthAuth)
-	// Updating token fingerprint with an OAuth auth that has no per-auth metadata rules
-	// must preserve the OAuth rules resolved from the context config at reporter creation.
 	oauthReporter.UpdateAccessTokenFingerprint(&cliproxyauth.Auth{
 		ID:         "oauth-rule-test",
 		Provider:   "codex",

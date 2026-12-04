@@ -612,7 +612,6 @@ func TestPinClaudeSessionDateKVPersistsPermanentlyAndIgnoresRetention(t *testing
 		t.Fatal("IsClaudeSessionDatePinKVActive() = false, want true")
 	}
 
-	// First request with retention = 0 still persists permanently in KV.
 	keyA, _, _ := BeginClaudeDiagnostics("credential-a", "session-kv")
 	if got := PinClaudeSessionDate(keyA, "session-kv", "2026-08-01", 0); got != "2026-08-01" {
 		t.Fatalf("first KV pin = %q, want 2026-08-01", got)
@@ -628,12 +627,10 @@ func TestPinClaudeSessionDateKVPersistsPermanentlyAndIgnoresRetention(t *testing
 		t.Fatalf("KV stored value at %q = %q, want 2026-08-01", wantKVKey, string(fakeKV.values[wantKVKey]))
 	}
 
-	// Lookup ignores retention <= 0 when KV is active.
 	if got := LookupClaudeSessionDatePin("session-kv", 0); got != "2026-08-01" {
 		t.Fatalf("LookupClaudeSessionDatePin(retention=0) = %q, want 2026-08-01", got)
 	}
 
-	// Simulate process restart (wiping all in-memory state) and credential switch.
 	resetClaudeDiagnosticsForTest()
 	keyB, _, _ := BeginClaudeDiagnostics("credential-b", "session-kv")
 	if got := PinClaudeSessionDate(keyB, "session-kv", "2026-09-15", 0); got != "2026-08-01" {
@@ -643,7 +640,6 @@ func TestPinClaudeSessionDateKVPersistsPermanentlyAndIgnoresRetention(t *testing
 		t.Fatalf("subsequent request must perform zero KV writes: setNX=%d cas=%d, want 1/0", fakeKV.setNXCalls, fakeKV.casCalls)
 	}
 
-	// Invalid input date is never written to KV.
 	keyInvalid, _, _ := BeginClaudeDiagnostics("credential-a", "session-invalid-date")
 	if got := PinClaudeSessionDate(keyInvalid, "session-invalid-date", "not-a-valid-date", 0); got != "not-a-valid-date" {
 		t.Fatalf("invalid date pin = %q, want unchanged input", got)
@@ -672,8 +668,6 @@ func TestPinClaudeSessionDateKVConcurrentCorruptedRepairUsesCAS(t *testing.T) {
 	key1, _, _ := BeginClaudeDiagnostics("cred-1", "session-cas")
 	key2, _, _ := BeginClaudeDiagnostics("cred-2", "session-cas")
 
-	// Synchronize the first two KVGet calls so both callers deterministically
-	// observe the same corrupted bytes before either executes KVCompareAndSwap.
 	var getBarrier sync.WaitGroup
 	getBarrier.Add(2)
 	var barrierOnce sync.Mutex
@@ -722,9 +716,6 @@ func TestPinClaudeSessionDateKVConcurrentCorruptedRepairUsesCAS(t *testing.T) {
 		t.Fatalf("KVCompareAndSwap TTL = %v, want 0 (permanent)", fakeKV.lastCASTTL)
 	}
 
-	// When KVCompareAndSwap returns ErrCompareAndSwapUnsupported, concurrent callers
-	// must still converge on a single deterministic date via the mutex-protected L1
-	// fallback without performing an unconditional KV overwrite race.
 	resetClaudeDiagnosticsForTest()
 	fakeKV.values[wantKVKey] = []byte("corrupted-again")
 	fakeKV.casErr = homekv.ErrCompareAndSwapUnsupported
@@ -790,7 +781,6 @@ func TestPinClaudeSessionDateKVTransientFailureAndRecovery(t *testing.T) {
 		currentClaudeSessionDatePinKVClient = prevClientFunc
 	}()
 
-	// Part 1: KV is unavailable on initial anchor and across midnight, then recovers.
 	clientErr = errors.New("home kv transiently unavailable")
 	if !IsClaudeSessionDatePinKVActive() {
 		t.Fatal("IsClaudeSessionDatePinKVActive() during transient KV error = false, want true")
@@ -804,7 +794,6 @@ func TestPinClaudeSessionDateKVTransientFailureAndRecovery(t *testing.T) {
 		t.Fatalf("LookupClaudeSessionDatePin during KV outage (retention=0) = %q, want 2026-08-01", got)
 	}
 
-	// Across midnight with a credential switch while KV is still down (with operation-level error).
 	clientErr = nil
 	fakeKV.err = errors.New("kv network timeout")
 	keyB, _, _ := BeginClaudeDiagnostics("cred-b", "session-transient-1")
@@ -815,7 +804,6 @@ func TestPinClaudeSessionDateKVTransientFailureAndRecovery(t *testing.T) {
 		t.Fatalf("PinClaudeSessionDate across midnight during KV timeout = %q, want 2026-08-01", got)
 	}
 
-	// KV recovers on day 3: PinClaudeSessionDate backfills the original 2026-08-01 anchor into KV.
 	fakeKV.err = nil
 	if got := PinClaudeSessionDate(keyB, "session-transient-1", "2026-08-03", 0); got != "2026-08-01" {
 		t.Fatalf("PinClaudeSessionDate after KV recovery = %q, want original anchor 2026-08-01", got)
@@ -825,17 +813,14 @@ func TestPinClaudeSessionDateKVTransientFailureAndRecovery(t *testing.T) {
 		t.Fatalf("KV backfilled date = %q, want 2026-08-01", string(fakeKV.values[wantKVKey1]))
 	}
 
-	// Part 2: Mid-session transient KV outage after L1 mirror is populated from KV.
 	keyC, _, _ := BeginClaudeDiagnostics("cred-c", "session-transient-2")
 	if got := PinClaudeSessionDate(keyC, "session-transient-2", "2026-08-10", 0); got != "2026-08-10" {
 		t.Fatalf("initial healthy KV pin = %q, want 2026-08-10", got)
 	}
-	// Simulate restart, then populate L1 via Lookup while KV is healthy.
 	resetClaudeDiagnosticsForTest()
 	if got := LookupClaudeSessionDatePin("session-transient-2", 0); got != "2026-08-10" {
 		t.Fatalf("LookupClaudeSessionDatePin after restart = %q, want 2026-08-10", got)
 	}
-	// KV goes down mid-session across midnight with retention = 0.
 	fakeKV.err = errors.New("mid-session kv error")
 	keyD, _, _ := BeginClaudeDiagnostics("cred-d", "session-transient-2")
 	if got := LookupClaudeSessionDatePin("session-transient-2", 0); got != "2026-08-10" {

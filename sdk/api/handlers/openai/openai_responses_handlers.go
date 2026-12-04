@@ -272,9 +272,8 @@ func (f *responsesSSEFramer) shouldFilterPrivateEvent(streamEvent, payloadType s
 			return false
 		}
 
-		// For standard Responses API clients: filter any codex.* private events, and the Codex
-		// backend's moderation metadata, which is not a public Responses event: clients that parse
-		// a closed event list fail on it.
+		// codex.* events and the Codex backend's moderation metadata are not public Responses
+		// events: clients that parse a closed event list fail on them.
 		if strings.HasPrefix(name, "codex.") || name == "response.metadata" {
 			return true
 		}
@@ -558,7 +557,6 @@ func responsesSSERecoverJSONFrame(frame []byte, syntheticBreaks []int) []byte {
 		return frame
 	}
 
-	// Consider only newlines inserted at chunk boundaries when recovering invalid JSON.
 	positions := make([]int, 0, len(syntheticBreaks))
 	for _, pos := range syntheticBreaks {
 		if pos >= 0 && pos < len(frame) && frame[pos] == '\n' {

@@ -412,11 +412,6 @@ func (e *authUnavailableError) Headers() http.Header {
 	return safeRetryAfterHeader(e.retryAfter)
 }
 
-// poolCooldownTerminalError wraps a terminal upstream 429 when every eligible
-// candidate credential for the requested model is blocked and at least one is
-// in a timed cooldown. It keeps the upstream error text, body, status, and
-// passthrough headers while marking the error as a model cooldown and exposing
-// the pool's earliest recovery deadline via Retry-After.
 type poolCooldownTerminalError struct {
 	cause    error
 	deadline time.Time
@@ -704,10 +699,7 @@ func errorRetryAfterHintDuration(err error, now time.Time) time.Duration {
 // hint stored here is the effective deadline computed when the result was
 // recorded, so conflicting attempt headers never reach the client directly.
 type trustedRetryAfterError struct {
-	cause error
-	// deadline is the recovery instant captured when the result was
-	// recorded, so a terminal error revisited after waiting reports only
-	// the remaining time and never re-advertises the full duration.
+	cause    error
 	deadline time.Time
 }
 
@@ -745,9 +737,6 @@ func withTrustedRetryAfter(err error, retryAfter *time.Duration) error {
 		if wrapped == bootstrap.cause {
 			return err
 		}
-		// Keep the same wrapper object so callers that already captured this
-		// error (for example as the preferred upstream attempt) observe the
-		// annotation instead of a stale pre-recording snapshot.
 		copyBootstrap := *bootstrap
 		copyBootstrap.cause = wrapped
 		*bootstrap = copyBootstrap
@@ -767,11 +756,6 @@ func withTrustedRetryAfter(err error, retryAfter *time.Duration) error {
 	return &trustedRetryAfterError{cause: err, deadline: time.Now().Add(*retryAfter)}
 }
 
-// annotateTrustedRetryAfterByHint trusts a positive hint extracted from the
-// same error. Executor hints already carry the effective classification
-// precedence (quota body reset, connection-limit zero, then Retry-After
-// header); a later concurrent cooldown may only have extended the deadline,
-// so a trusted annotation may under-report but never over-report recovery.
 func annotateTrustedRetryAfterByHint(err error) error {
 	if err == nil {
 		return err
@@ -829,9 +813,6 @@ func HasTrustedRetryDeadline(err error) bool {
 	if err == nil {
 		return false
 	}
-	// An exhausted Home round owns the aggregate decision even when its
-	// RetryAfter is nil (immediate / no hint), so raw passthrough stays
-	// suppressed for the whole round.
 	var exhausted *homeRetryRoundExhaustedError
 	if errors.As(err, &exhausted) && exhausted != nil {
 		return true
@@ -844,9 +825,6 @@ func HasTrustedRetryDeadline(err error) bool {
 	if errors.As(err, &cooldown) && cooldown != nil && cooldown.resetIn > 0 {
 		return true
 	}
-	// Every remaining safe-header carrier (Home busy, Home dispatch
-	// cooldown, plugin-provided safe headers) outranks a raw passthrough
-	// Retry-After as well.
 	if SafeResponseHeaders(err).Get("Retry-After") != "" {
 		return true
 	}
@@ -862,9 +840,6 @@ func HasTrustedRetryDeadline(err error) bool {
 	return errors.As(err, &trusted) && trusted != nil && !trusted.deadline.IsZero()
 }
 
-// trustedRetryAfterFromError reads the locally trusted deadline annotation
-// only while it is still live. An expired annotation yields nil so callers
-// fall back to the underlying provider hint instead of a stale deadline.
 func trustedRetryAfterFromError(err error) *time.Duration {
 	if err == nil {
 		return nil

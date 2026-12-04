@@ -337,7 +337,7 @@ func xaiBuiltinVideo15LiteModelInfo() *ModelInfo {
 	return &ModelInfo{
 		ID:                        xaiBuiltinVideo15LiteModelID,
 		Object:                    "model",
-		Created:                   1787702400, // 2026-08-26
+		Created:                   1787702400,
 		OwnedBy:                   "xai",
 		Type:                      "xai",
 		DisplayName:               "Grok Imagine Video 1.5 Lite",

@@ -1567,7 +1567,7 @@ func (h *Handler) GetAuthStatus(c *gin.Context) {
 
 func (h *Handler) writeCompletedOAuthStatus(c *gin.Context, state string, session oauthSession) {
 	resp := gin.H{"status": "ok"}
-	if session.AuthID != "" {
+	if c.GetBool(ConfigV8ContextKey) && session.AuthID != "" {
 		resp["auth_id"] = session.AuthID
 		resp["saved"] = session.Saved
 		var adoptedAuth *coreauth.Auth

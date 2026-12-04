@@ -15,13 +15,6 @@ import (
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
 
-// This file covers same-format plugin executor stream normalization beyond
-// the single exact-frame case: arbitrary chunk boundaries, the same-format
-// passthrough fast path, response-hook interaction, and terminal seeding.
-
-// collectDeframerOutput feeds chunks (split at the given cut points when
-// non-empty) through a deframer and returns the emitted payloads plus the
-// final flush result.
 func collectDeframerOutput(t *testing.T, input string, cuts []int) ([]string, string) {
 	t.Helper()
 	deframer := &executorSSEDeframer{}
@@ -68,8 +61,6 @@ func TestExecutorSSEDeframerBoundaries(t *testing.T) {
 	})
 
 	t.Run("arbitrary splits", func(t *testing.T) {
-		// Split inside the data prefix, mid-JSON, inside the blank-line
-		// boundary, and several bytes at a time.
 		var cuts []int
 		for i := 3; i < len(full); i += 7 {
 			cuts = append(cuts, i)
@@ -100,7 +91,6 @@ func TestExecutorSSEDeframerBoundaries(t *testing.T) {
 
 	t.Run("crlf split across chunks", func(t *testing.T) {
 		crlf := "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\r\n\r\n" + "data: [DONE]\r\n\r\n"
-		// Cut between the CR and LF of the blank line terminating event one.
 		cut := strings.Index(crlf, "}\r\n\r") + len("}\r\n\r")
 		got, tail := collectDeframerOutput(t, crlf, []int{cut})
 		want := []string{
@@ -146,9 +136,6 @@ func TestExecutorSSEDeframerBoundaries(t *testing.T) {
 	})
 
 	t.Run("leading blank lines dropped after an sse start", func(t *testing.T) {
-		// Once a stream is in SSE mode (here: the first chunk begins an event
-		// that is still incomplete when the blanks arrive), unmatched blank
-		// lines are stale event boundaries and are dropped.
 		deframer := &executorSSEDeframer{}
 		if got := deframer.feed([]byte("data: {\"choices\":")); len(got) != 0 {
 			t.Fatalf("partial event emitted %q, want buffered", got)
@@ -164,9 +151,6 @@ func TestExecutorSSEDeframerBoundaries(t *testing.T) {
 	})
 
 	t.Run("leading newline bare payload stays whole", func(t *testing.T) {
-		// A leading newline alone does not make a chunk SSE: bare JSON that
-		// opens with a newline must stay one untouched payload, never split
-		// per line.
 		input := "\n{\n\"choices\":[]\n}\n"
 		got, tail := collectDeframerOutput(t, input, nil)
 		assertStringsEqual(t, "bare leading newline", got, []string{input})
@@ -176,10 +160,6 @@ func TestExecutorSSEDeframerBoundaries(t *testing.T) {
 	})
 
 	t.Run("blank line between events across chunks", func(t *testing.T) {
-		// A blank line that arrives in a later chunk, between two SSE
-		// events, is framing: the following event (itself split mid-JSON)
-		// must still be reassembled instead of leaking through with its
-		// SSE prefix intact.
 		deframer := &executorSSEDeframer{}
 		first := deframer.feed([]byte("data: {\"choices\":[]}\n\n"))
 		if len(first) != 1 || string(first[0]) != "data: {\"choices\":[]}\n\n" {
@@ -229,9 +209,6 @@ func TestExecutorSSEDeframerBoundaries(t *testing.T) {
 	})
 
 	t.Run("data prefix without space is sse", func(t *testing.T) {
-		// The space after "data:" is optional. A no-space event split across
-		// chunks must be buffered and reassembled, not released early as a
-		// bare payload.
 		deframer := &executorSSEDeframer{}
 		if got := deframer.feed([]byte("data:{\"choices\":")); len(got) != 0 {
 			t.Fatalf("no-space partial event emitted %q, want buffered", got)
@@ -246,8 +223,6 @@ func TestExecutorSSEDeframerBoundaries(t *testing.T) {
 	})
 
 	t.Run("bare lines in one chunk stay one payload", func(t *testing.T) {
-		// Bare payloads keep their original chunk boundary: lines arriving in
-		// a single chunk are delivered as that chunk, not split per line.
 		input := "{\"a\":1}\n{\"b\":2}\n"
 		got, tail := collectDeframerOutput(t, input, nil)
 		assertStringsEqual(t, "bare", got, []string{"{\"a\":1}\n{\"b\":2}\n"})
@@ -408,9 +383,6 @@ func TestExecutorAdapterExecuteStreamSameFormatArbitrarySplits(t *testing.T) {
 // itself never reaches adapter callers (the HTTP handler writes the only
 // [DONE]).
 func TestExecutorAdapterExecuteStreamSameFormatBlankLineBetweenEvents(t *testing.T) {
-	// A blank line landing between two SSE events in a later chunk must
-	// not push the stream back into bare mode: the following event (split
-	// mid-JSON) must be reassembled and stripped like any other.
 	adapter := streamAdapterForTest(t, sdktranslator.FormatOpenAI,
 		[]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n"),
 		[]byte("\ndata:{\"choices\":"),
@@ -427,9 +399,6 @@ func TestExecutorAdapterExecuteStreamSameFormatBlankLineBetweenEvents(t *testing
 }
 
 func TestExecutorAdapterExecuteStreamSameFormatNoSpaceDataPrefix(t *testing.T) {
-	// The space after "data:" is optional in SSE. A same-format event using
-	// the no-space form and split mid-payload across chunks must still be
-	// reassembled into one event and stripped to bare JSON.
 	adapter := streamAdapterForTest(t, sdktranslator.FormatOpenAI,
 		[]byte("data:{\"choices\":"),
 		[]byte("[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata:[DONE]\n\n"),
@@ -490,9 +459,6 @@ func TestExecutorAdapterExecuteStreamSameFormatBareJSONUnchanged(t *testing.T) {
 	})
 
 	t.Run("bare objects keep chunk boundaries without newlines", func(t *testing.T) {
-		// Plugins that emit bare JSON objects without line breaks rely on
-		// one chunk per object: the objects must not be concatenated into
-		// one invalid payload across chunk boundaries.
 		adapter := streamAdapterForTest(t, sdktranslator.FormatOpenAI,
 			[]byte(`{"choices":[{"delta":{"content":"Hi"}}]}`),
 			[]byte(`{"choices":[{"delta":{},"finish_reason":"stop"}]}`),
@@ -519,9 +485,6 @@ func TestExecutorAdapterExecuteStreamSameFormatBareJSONUnchanged(t *testing.T) {
 	})
 
 	t.Run("partial sse prefix stays buffered", func(t *testing.T) {
-		// A first chunk holding only "da" must not be released as a bare
-		// payload: later bytes complete the SSE data line and the deframer
-		// must rebuild the whole event before translation.
 		adapter := streamAdapterForTest(t, sdktranslator.FormatOpenAI,
 			[]byte("da"),
 			[]byte("ta: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"),
@@ -545,9 +508,6 @@ func TestExecutorAdapterExecuteStreamSameFormatBareJSONUnchanged(t *testing.T) {
 	})
 
 	t.Run("leading newline bare payloads across chunks stay whole", func(t *testing.T) {
-		// In bare mode (no SSE event ever seen), consecutive newline-led
-		// chunks must keep their boundaries: they are never dropped as
-		// blank lines and never merged.
 		adapter := streamAdapterForTest(t, sdktranslator.FormatOpenAI,
 			[]byte("\n{\"a\":1}"),
 			[]byte("\n{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}"),
@@ -563,12 +523,6 @@ func TestExecutorAdapterExecuteStreamSameFormatBareJSONUnchanged(t *testing.T) {
 	})
 
 	t.Run("bare lines with finish reason feed the handler", func(t *testing.T) {
-		// A plugin that emits bare JSON lines (no SSE framing anywhere) must
-		// still deliver the finish_reason frame to callers: the OpenAI HTTP
-		// handler writes its only [DONE] marker only after some chunk
-		// carried a finish_reason, and otherwise fails the stream as
-		// truncated. The [DONE] fed through the tail path is dropped by the
-		// same-format translator and never appears as an adapter payload.
 		adapter := streamAdapterForTest(t, sdktranslator.FormatOpenAI,
 			[]byte("{\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n"),
 			[]byte("{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n"),
@@ -773,7 +727,6 @@ func TestExecutorAdapterExecuteStreamSameFormatHooksStillApplied(t *testing.T) {
 	})
 }
 
-// testResponseNormalizerFunc adapts a function to pluginapi.ResponseNormalizer.
 type testResponseNormalizerFunc struct {
 	normalize func(ctx context.Context, req pluginapi.ResponseTransformRequest) (pluginapi.PayloadResponse, error)
 }

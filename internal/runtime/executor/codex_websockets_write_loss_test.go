@@ -63,9 +63,8 @@ func TestCodexWebsocketWriteLossIsRecordedForNextContinuation(t *testing.T) {
 	sess.connCloser = newWebsocketConnectionCloser(conn)
 	sess.authID = "auth-a"
 	sess.wsURL = wsURL
-	sess.readerConn = conn // no reader: only the write path can see the failure
+	sess.readerConn = conn
 	sess.connMu.Unlock()
-	// The connection is dead but nothing has marked it: the next write fails.
 	if errClose := conn.Close(); errClose != nil {
 		t.Fatal(errClose)
 	}

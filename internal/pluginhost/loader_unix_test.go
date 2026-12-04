@@ -308,8 +308,6 @@ func TestUnixPluginLoaderIsolatesSigillOnDlopen(t *testing.T) {
 		t.Fatalf("Open() error = %v, want preflight SIGILL diagnostic", errOpen)
 	}
 
-	// Retrying the same crashing plugin binary must fail cleanly without
-	// crashing the host process.
 	_, errRetry := loader.Open(file, host)
 	if errRetry == nil {
 		t.Fatal("Open() retry with SIGILL plugin succeeded, want error")
@@ -318,8 +316,6 @@ func TestUnixPluginLoaderIsolatesSigillOnDlopen(t *testing.T) {
 		t.Fatalf("Open() retry error = %v, want cached preflight SIGILL diagnostic", errRetry)
 	}
 
-	// Applying host config with the crashing plugin enabled must isolate
-	// the failure and keep the host process alive.
 	host.ApplyConfig(context.Background(), &config.Config{
 		Plugins: config.PluginsConfig{
 			Enabled: true,
@@ -331,8 +327,6 @@ func TestUnixPluginLoaderIsolatesSigillOnDlopen(t *testing.T) {
 		t.Fatal("PluginLoaded(broken) = true, want false after preflight SIGILL failure")
 	}
 
-	// Replacing the broken binary with a valid build under the same path
-	// must succeed without needing to restart the host process.
 	buildReloadTestPlugin(t, 1, pluginPath)
 	file.Version = "1"
 	client, errFixed := loader.Open(file, host)
@@ -373,7 +367,6 @@ func TestUnixPluginLoaderDoesNotCacheTransientProbeStartFailure(t *testing.T) {
 		t.Fatal("Open() with transient probe executable failure succeeded, want error")
 	}
 
-	// Also verify a spawn failure (non-existent executable) is not cached.
 	pluginProbeExecutable = func() (string, error) {
 		return filepath.Join(dir, "nonexistent-probe-binary"), nil
 	}
@@ -381,8 +374,6 @@ func TestUnixPluginLoaderDoesNotCacheTransientProbeStartFailure(t *testing.T) {
 		t.Fatal("Open() with missing probe binary succeeded, want error")
 	}
 
-	// Once the transient failure resolves, the same plugin binary must load
-	// without needing a content change or process restart.
 	pluginProbeExecutable = origProbeExec
 	client, errOpen := loader.Open(file, host)
 	if errOpen != nil {

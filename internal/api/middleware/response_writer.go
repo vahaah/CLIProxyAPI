@@ -40,22 +40,22 @@ type RequestInfo struct {
 // It is designed to handle both standard and streaming responses, ensuring that logging operations do not block the client response.
 type ResponseWriterWrapper struct {
 	gin.ResponseWriter
-	body                *bytes.Buffer               // body is a buffer to store the response body for non-streaming responses.
-	isStreaming         bool                        // isStreaming indicates whether the response is a streaming type (e.g., text/event-stream).
-	streamWriter        logging.StreamingLogWriter  // streamWriter is a writer for handling streaming log entries.
-	chunkChannel        chan []byte                 // chunkChannel is a channel for asynchronously passing response chunks to the logger.
-	streamDone          chan struct{}               // streamDone signals when the streaming goroutine completes.
-	logger              logging.RequestLogger       // logger is the instance of the request logger service.
-	requestInfo         *RequestInfo                // requestInfo holds the details of the original request.
-	ginContext          *gin.Context                // ginContext holds the Gin request context for mid-stream error inspection.
-	statusCode          int                         // statusCode stores the HTTP status code of the response.
-	headers             map[string][]string         // headers stores the response headers.
-	logOnErrorOnly      bool                        // logOnErrorOnly enables logging only when an error response is detected.
-	deferredAPICapture  *logging.DeferredAPICapture // deferredAPICapture retains bounded upstream request/response attempts for error logs.
-	hijacked            bool                        // hijacked reports whether the underlying connection was hijacked.
-	panicked            bool                        // panicked records whether a handler panicked (even after committing a 2xx response).
-	finalized           bool                        // finalized prevents post-Finalize writes (e.g. outer recovery) from reopening stream writers.
-	firstChunkTimestamp time.Time                   // firstChunkTimestamp captures TTFB for streaming responses.
+	body                *bytes.Buffer
+	isStreaming         bool
+	streamWriter        logging.StreamingLogWriter
+	chunkChannel        chan []byte
+	streamDone          chan struct{}
+	logger              logging.RequestLogger
+	requestInfo         *RequestInfo
+	ginContext          *gin.Context
+	statusCode          int
+	headers             map[string][]string
+	logOnErrorOnly      bool
+	deferredAPICapture  *logging.DeferredAPICapture
+	hijacked            bool
+	panicked            bool
+	finalized           bool
+	firstChunkTimestamp time.Time
 }
 
 // NewResponseWriterWrapper creates and initializes a new ResponseWriterWrapper.
@@ -234,7 +234,6 @@ func (w *ResponseWriterWrapper) WriteHeader(statusCode int) {
 	contentType := w.ResponseWriter.Header().Get("Content-Type")
 	w.isStreaming = w.detectStreaming(contentType) || w.streamWriter != nil
 
-	// If streaming, initialize streaming log writer once and refresh uncommitted status updates.
 	if !w.finalized && w.isStreaming && w.logger != nil && w.logger.IsEnabled() {
 		if w.streamWriter == nil {
 			if !w.panicked && isUnroutedNotFound(w.ginContext, statusCode, extractAPIResponseErrors(w.ginContext)) {
@@ -254,7 +253,6 @@ func (w *ResponseWriterWrapper) WriteHeader(statusCode int) {
 					w.chunkChannel = chunkChan
 					w.streamDone = doneChan
 
-					// Start async chunk processor with captured locals so Finalize clearing fields cannot race.
 					go w.processStreamingChunks(doneChan, chunkChan, streamWriter)
 
 					// Write status immediately

@@ -45,7 +45,6 @@ func TestIssue7017TrustedRetryAfterWinsOverPassthroughAddon(t *testing.T) {
 		t.Fatalf("other passthrough headers must still apply, got %q", got)
 	}
 
-	// Without a trusted deadline the raw passthrough value still applies.
 	recorderPlain := httptest.NewRecorder()
 	cPlain, _ := gin.CreateTestContext(recorderPlain)
 	cPlain.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)

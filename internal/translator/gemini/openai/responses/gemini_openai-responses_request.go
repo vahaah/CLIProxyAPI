@@ -1829,7 +1829,6 @@ func collectOpenAIResponsesFunctionCallOutputs(items []ojson.Result, start int, 
 			delete(pending, extractOpenAIResponsesCallID(item))
 			continue
 		}
-		// Keep one parallel result turn across notices; the caller preserves the notices.
 		role := item.Get("role").String()
 		if len(pending) > 0 && (itemType == "message" || itemType == "") &&
 			(strings.EqualFold(role, "developer") || strings.EqualFold(role, "system")) {

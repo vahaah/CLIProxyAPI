@@ -566,7 +566,6 @@ type ProxyConnectionPoolOverride struct {
 	MaxIdleConnsPerHost *int   `json:"max-idle-conns-per-host,omitempty"`
 }
 
-// Clone deep copies the override so auth snapshots never share mutable state.
 func (o *ProxyConnectionPoolOverride) seedKey() string {
 	if o == nil {
 		return ""
@@ -1368,7 +1367,6 @@ func CodexSIWCNeedsRefresh(a *Auth, now time.Time) (dueAt time.Time, hasRefresh 
 	siwcToken = strings.TrimSpace(siwcToken)
 	due := now
 	if siwcToken != "" && !a.isSIWCAccessTokenRejected(siwcToken) {
-		// The legacy expired field already includes a margin; prefer the real expiry.
 		expiry, hasExpiry := a.SIWCRealExpirationTime()
 		if !hasExpiry {
 			expiry, hasExpiry = a.SIWCExpirationTime()

@@ -464,8 +464,6 @@ func (e *DevinExecutor) prepareDevinHTTPRequest(ctx context.Context, auth *clipr
 		payload = translated.Body
 	}
 	systemPrompt, prompts, tools, temp, maxTokens, sessionID, cascadeID, thinkingLevel, budgetTokens := parseInteractionsPayload(payload, opts.OriginalRequest)
-	// Translation drops Claude effort directives and keeps only the top-level
-	// effort, which directive-sending clients pin to a cache placeholder.
 	if opts.SourceFormat == sdktranslator.FormatClaude {
 		if directive := thinking.ClaudeEffortDirective(req.Payload); directive != "" {
 			thinkingLevel = directive
@@ -917,9 +915,6 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 			slot.invalidJSON = true
 		}
 
-		// When a buffered invalid_json_str call receives its late tool name, either flush
-		// ordinary/custom non-patch arguments or fail immediately if the buffered prefix
-		// cannot form a bare apply_patch payload.
 		if slot.invalidJSON && slot.invalidArgs.Len() > 0 && slot.name != "" {
 			if !patchRequested || !helps.IsApplyPatchUpstreamTool(originalReq, slot.name) {
 				buffered := slot.invalidArgs.String()
@@ -2972,7 +2967,6 @@ func (e *DevinExecutor) getSensitiveWordMatcher() *helps.SensitiveWordMatcher {
 	return e.cachedMatcher
 }
 
-// devinApplyPatchConsumeReason maps a non-stream consume failure to a fixed label.
 func devinApplyPatchConsumeReason(respLog *helps.DevinUpstreamResponseLog, _ error) string {
 	status := ""
 	if respLog != nil {
@@ -2990,8 +2984,6 @@ func devinApplyPatchConsumeReason(respLog *helps.DevinUpstreamResponseLog, _ err
 	}
 }
 
-// devinApplyPatchStatusError keeps the sanitized client message and attaches a
-// content-free log diagnostic.
 func devinApplyPatchStatusError(diagnostic string) statusErr {
 	return statusErr{code: http.StatusBadGateway, msg: helps.ApplyPatchUpstreamErrorMessage, diagnostic: diagnostic}
 }
@@ -3244,10 +3236,6 @@ func resolveDevinSessionAndCascadeIDs(ctx context.Context, sessionID, cascadeID 
 	return sessionID, cascadeID
 }
 
-// devinTotalInputTokens returns the full prompt size. Devin reports the prompt in
-// three disjoint parts: uncached (field 2), cache write (field 4) and cache read
-// (field 5). A cache miss on the GPT route is almost all cache write, so leaving
-// it out reported a few tokens for a full prompt.
 func devinTotalInputTokens(u *helps.DevinUsage) int64 {
 	if u == nil {
 		return 0

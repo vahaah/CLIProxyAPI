@@ -156,7 +156,6 @@ api-keys:
 		t.Fatalf("partial override must inherit max-idle-conns-per-host, got %+v", partial)
 	}
 
-	// An empty per-key block only overrides nothing, so it inherits the whole group block.
 	empty := byKey["empty-block"]
 	if empty == nil || empty.Enabled == nil || !*empty.Enabled || empty.IdleConnTimeout != "300s" {
 		t.Fatalf("empty per-key block must inherit the group block, got %+v", empty)

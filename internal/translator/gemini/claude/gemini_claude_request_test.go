@@ -401,7 +401,6 @@ func TestConvertClaudeRequestToGemini_StructuredToolResult(t *testing.T) {
 	if len(parts) != 1 {
 		t.Fatalf("expected 1 part (functionResponse with nested inlineData), got %d: %s", len(parts), ojson.GetBytesNoCopy(output, "contents.1").Raw)
 	}
-	// The image block must be nested under functionResponse.parts as inlineData, not emitted as a sibling part.
 	img := fr.Get("parts.0.inlineData")
 	if !img.Exists() {
 		t.Fatalf("expected functionResponse.parts.0.inlineData to exist, got %s", fr.Raw)

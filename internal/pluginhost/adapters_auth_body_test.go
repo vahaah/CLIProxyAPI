@@ -386,7 +386,6 @@ func TestAccessAdapterFrontendAuthOmitBodySkipsReadingAndDecodingBody(t *testing
 				t.Fatalf("bytes read after downstream ReadAll = %d, want %d", counter.readBytes, len(compressed))
 			}
 
-			// A failing body reader must not cause Authenticate to fail when omitBody is active.
 			failReq, errNewReq := http.NewRequest(http.MethodPost, "http://example.test/v1/responses", failingReadCloser{})
 			if errNewReq != nil {
 				t.Fatalf("NewRequest() error = %v", errNewReq)

@@ -322,8 +322,6 @@ func claudeCanonicalModel(model string) string {
 	return model
 }
 
-// claudeModelHasPerTurnEffort reports models whose 2.1.321 catalog capability
-// per_turn_effort puts per-turn-control-2026-07-01 on every first-party request.
 func isClaudeOpus55Model(model string) bool {
 	model = claudeCanonicalModel(model)
 	return model == "claude-opus-5-5" || strings.HasPrefix(model, "claude-opus-5-5[")
@@ -465,9 +463,6 @@ func applyClaudePreservedThinkingBindingDoc(doc *ojson.Doc) bool {
 	return doc.Set("thinking.block_binding.prefix_mismatch_behavior", "drop_block") == nil
 }
 
-// claudeModelUsesProgressDisplay reports the interactive CLI models that send
-// thinking.display=updates unless the caller already chose a display mode.
-// Claude Code 2.1.321 added Fable 5.2 and Haiku 5.5.
 func claudeModelUsesProgressDisplay(model string) bool {
 	return isClaudeOpus55Model(model) || isClaudeFable51Model(model) || isClaudeFable52Model(model) ||
 		isClaudeSonnet5Model(model) || isClaudeSonnet55Model(model) || isClaudeHaiku55Model(model)
@@ -534,8 +529,6 @@ func claudeModelHasPerTurnTiming(model string) bool {
 		strings.HasPrefix(model, "claude-mythos-5.2")
 }
 
-// claudeIncludePerTurnControl also covers the models Claude Code 2.1.321 sends
-// per-turn-control-2026-07-01 for on every main-thread request.
 func claudeIncludePerTurnControl(body []byte, requested map[string]bool) bool {
 	if requested[claudePerTurnControlBeta] {
 		return true
@@ -2310,10 +2303,6 @@ func remapOAuthToolNamesWithOptions(body []byte, mcpAliases claudeMCPAliasOption
 	return remapOAuthToolNamesWithOptionsLegacy(body, mcpAliases)
 }
 
-// remapOAuthToolNamesWithBatchedEdits records offsets from the original JSON
-// and applies every rename in one copy. Repeated ojson.SetBytes calls copy most
-// of the request for every historical tool reference, turning this path into
-// O(body size * reference count) allocation growth.
 func remapOAuthToolNamesWithBatchedEdits(body []byte, mcpAliases claudeMCPAliasOptions) ([]byte, map[string]string, bool) {
 	if !ojson.ValidBytes(body) {
 		return nil, nil, false

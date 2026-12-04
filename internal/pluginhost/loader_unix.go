@@ -483,10 +483,6 @@ func probePluginLibrary(sourcePath, loadPath string) error {
 		_ = devNull.Close()
 	}()
 
-	// Use an explicit os.Pipe (*os.File) for Stderr so os/exec does not spawn
-	// its own uncancelable pipe-drain goroutine. Closing stderrReader as soon
-	// as cmd.Wait() returns ensures a grandchild process that inherited Stderr
-	// neither blocks Wait() nor writes unbounded data to disk.
 	stderrReader, stderrWriter, errPipe := os.Pipe()
 	if errPipe != nil {
 		return fmt.Errorf("dlopen %s: create preflight probe pipe: %w", sourcePath, errPipe)

@@ -809,8 +809,6 @@ func TestRequestLoggingMiddleware_FinalizesStreamingWriterOnHandlerPanic(t *test
 		t.Fatal("expected streaming log writer to be closed when handler panics")
 	}
 
-	// Verify that a non-streaming handler panicking before writing a status is
-	// finalized as 500 so error-only request logging persists the error log.
 	logsDir := t.TempDir()
 	errorOnlyLogger := logging.NewFileRequestLogger(false, logsDir, "", 10)
 	errorRouter := gin.New()
@@ -835,7 +833,6 @@ func TestRequestLoggingMiddleware_FinalizesStreamingWriterOnHandlerPanic(t *test
 		t.Fatalf("expected 1 error log file on pre-status panic, got %+v", entries)
 	}
 
-	// http.ErrAbortHandler must not stamp a synthetic 500 error log in error-only mode.
 	abortLogsDir := t.TempDir()
 	abortLogger := logging.NewFileRequestLogger(false, abortLogsDir, "", 10)
 	abortRouter := gin.New()
@@ -858,8 +855,6 @@ func TestRequestLoggingMiddleware_FinalizesStreamingWriterOnHandlerPanic(t *test
 	}
 }
 
-// streamingZstdBomb is a small zstd body (a stream frame with a 1 MiB window, as zstd makes from a pipe) that expands to
-// size bytes of zeros.
 func streamingZstdBomb(t *testing.T, size int) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -949,7 +944,6 @@ func TestCaptureRequestInfoDoesNotDecodeASingleSegmentBomb(t *testing.T) {
 
 // A frame that declares a window past the bound is not decoded: the raw bytes are logged and nothing large is allocated.
 func TestDecodeCapturedZstdRefusesAnOversizedWindow(t *testing.T) {
-	// `printf '{"model":"gpt-5"}' | zstd --long=24`-style frame declaring a 16 MiB window.
 	raw, errDecode := hex.DecodeString("28b52ffd0470b900007b226d6f64656c223a226770742d362e312d736f6c227d2a82afeb")
 	if errDecode != nil {
 		t.Fatal(errDecode)
@@ -998,8 +992,7 @@ func TestResponseWriterLogOnErrorOnlyZeroBufferUntilActionableError(t *testing.T
 	wrapper.logOnErrorOnly = true
 	wrapper.ginContext = c
 
-	// Normal 200 OK writes (even 4 MiB) must not allocate/buffer any bytes when request-log is disabled.
-	largePayload := bytes.Repeat([]byte("a"), 4<<20) // 4 MiB
+	largePayload := bytes.Repeat([]byte("a"), 4<<20)
 	if _, err := wrapper.Write(largePayload); err != nil {
 		t.Fatalf("Write failed: %v", err)
 	}
@@ -1007,7 +1000,6 @@ func TestResponseWriterLogOnErrorOnlyZeroBufferUntilActionableError(t *testing.T
 		t.Fatalf("wrapper.body.Len() for 200 OK = %d, want 0", wrapper.body.Len())
 	}
 
-	// Once an actionable mid-stream error is recorded, subsequent error frame writes are buffered.
 	c.Set("API_RESPONSE_ERROR", []*interfaces.ErrorMessage{
 		{
 			StatusCode: http.StatusBadRequest,

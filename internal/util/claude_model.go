@@ -34,10 +34,6 @@ func IsClaudeThinkingModel(model string) bool {
 	return IsClaudeModel(model) && strings.Contains(strings.ToLower(model), "thinking")
 }
 
-// claudeLegacySystemReminderModels lists the official Anthropic model IDs and
-// aliases that reject a mid-conversation role=system message. Entries mirror the
-// "claude" provider in internal/registry/models/models.json plus Anthropic's own
-// bare and "-latest" aliases. Other providers' synthetic IDs do not belong here.
 var claudeLegacySystemReminderModels = map[string]struct{}{
 	"claude-3-5-haiku-20241022":  {},
 	"claude-3-5-haiku-latest":    {},

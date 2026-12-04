@@ -859,10 +859,6 @@ func agyGeminiThoughtSignatureSamplesPath() (string, bool) {
 	return path, true
 }
 
-// testGeminiBareTinkSignature builds a synthetic Vertex-style bare-Tink
-// signature: one TINK prefix byte, a four-byte big-endian key id, then filler
-// ciphertext up to total length n. The shape mirrors the 2026-10-26 Vertex
-// captures without embedding any real provider payload.
 func testGeminiBareTinkSignature(n int) string {
 	if n < geminiBareTinkMinLen {
 		n = geminiBareTinkMinLen
@@ -917,9 +913,6 @@ func TestInspectGeminiThoughtSignature_AcceptsVertexBareTinkEnvelope(t *testing.
 }
 
 func TestInspectGeminiThoughtSignature_RejectsShortBareTinkEnvelope(t *testing.T) {
-	// Below prefix + key id + auth-tag floor the payload is not a bounded
-	// bare-Tink envelope and must degrade to the bypass decision instead of
-	// being replayed verbatim.
 	sig := testGeminiThoughtSignature(append([]byte{0x01, 0x8f, 0x3d}, make([]byte, 10)...))
 
 	if _, err := InspectGeminiThoughtSignature(sig, GeminiThoughtSignatureValidationOptions{RequireKnownEnvelope: true}); err == nil {
@@ -936,9 +929,6 @@ func TestInspectGeminiThoughtSignature_RejectsShortBareTinkEnvelope(t *testing.T
 
 func TestDetectSignatureProvider_VertexBareTinkNeverClaimsOtherFamilies(t *testing.T) {
 	sig := testGeminiBareTinkSignature(405)
-	// Block-kind scoping: on Claude targets the blob must not be read as a
-	// Claude envelope; it stays a Gemini-shaped payload and Claude's own
-	// decision path drops it.
 	if got := DetectSignatureProviderForBlock(sig, SignatureBlockKindClaudeThinking); got != SignatureProviderGemini {
 		t.Fatalf("Claude-thinking block detection = %q, want %q (bare-Tink stays Gemini-shaped)", got, SignatureProviderGemini)
 	}
@@ -948,8 +938,6 @@ func TestDetectSignatureProvider_VertexBareTinkNeverClaimsOtherFamilies(t *testi
 }
 
 func TestInspectGeminiThoughtSignature_BareTinkRequiresVertexKeyID(t *testing.T) {
-	// The prefix byte alone matches ~1/256 of uniform random payloads, so an
-	// unenveloped 0x01 blob with an unknown key id must not be claimed.
 	payload := []byte{0x01, 0x69, 0x14, 0x7d, 0x13}
 	for len(payload) < 405 {
 		payload = append(payload, byte(0xA0+len(payload)%0x20))

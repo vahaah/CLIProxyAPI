@@ -37,8 +37,6 @@ func (e *ClaudeExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Aut
 	ctx, req, opts = e.applyNativeToolSearchFallback(ctx, auth, from, upstreamModel, req, opts)
 	responseFormat := cliproxyexecutor.ResponseFormatOrSource(opts)
 	to := sdktranslator.FromString("claude")
-	// Local estimation sends nothing upstream, so in-place system turns gain no
-	// cache benefit; keep the top-level shape its request validation accepts.
 	if from == sdktranslator.FormatOpenAIResponse {
 		ctx = responsesclaude.WithTopLevelSystemItems(ctx, true)
 	}

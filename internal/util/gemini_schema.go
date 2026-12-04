@@ -2196,9 +2196,6 @@ func mergeAllOf(jsonStr string) string {
 	return jsonStr
 }
 
-// mergeMissingSchemaAtPathDoc recursively fills absent fields without replacing any existing
-// definition. A parent schema is the canonical definition; allOf and conditional branches may
-// enrich gaps in it, but can never replace it with a narrower branch shell.
 func mergeMissingSchemaAtPathDoc(doc *ojson.Doc, destination string, incoming ojson.Result) {
 	existing := doc.Get(destination)
 	if !existing.Exists() {
@@ -2653,9 +2650,6 @@ func removeUnsupportedKeywords(jsonStr string, options jsonSchemaCleanOptions) s
 func removeExtensionFields(jsonStr string) string {
 	var paths []string
 	walkForExtensions(ojson.Parse(jsonStr), "", &paths)
-	// walkForExtensions returns paths in a way that deeper paths are added before their ancestors
-	// when they are not deleted wholesale, but since we skip children of deleted x-* nodes,
-	// any collected path is safe to delete.
 	if len(paths) == 0 {
 		return jsonStr
 	}

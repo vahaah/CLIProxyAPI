@@ -1064,7 +1064,6 @@ func TestCodexExecutorUseSIWCImageRequestsBypassSIWCAndUseDirectImagesEndpoint(t
 		Headers:      http.Header{"User-Agent": []string{"Python-urllib/3.14"}},
 		Metadata:     map[string]any{"request_path": "/v1/images/generations"},
 	}
-	// Image requests must never use SIWC even for non-Codex client User-Agents; they must use the outer token and direct /images/generations endpoint.
 	_, errExec := executor.Execute(context.Background(), auth, cliproxyexecutor.Request{
 		Model:   "gpt-image-2.6-sunburst",
 		Payload: []byte(`{"model":"gpt-image-2.6-sunburst","prompt":"a cute cat"}`),
@@ -1098,7 +1097,6 @@ func TestCodexExecutorUseSIWCImageRequestsBypassSIWCAndUseDirectImagesEndpoint(t
 		t.Fatalf("stream Authorization = %q, want Bearer outer-img-token", gotHeaders.Get("Authorization"))
 	}
 
-	// /v1/images/edits with non-Codex UA must also bypass SIWC and hit /images/edits with outer token.
 	editOpts := cliproxyexecutor.Options{
 		SourceFormat: sdktranslator.FromString("openai-image"),
 		Headers:      http.Header{"User-Agent": []string{"Python-urllib/3.14"}, "Content-Type": []string{"application/json"}},
@@ -1118,7 +1116,6 @@ func TestCodexExecutorUseSIWCImageRequestsBypassSIWCAndUseDirectImagesEndpoint(t
 		t.Fatalf("edit Authorization = %q, want Bearer outer-img-token", gotHeaders.Get("Authorization"))
 	}
 
-	// Missing outer token must fail closed on image requests even if SIWC token is present
 	authNoOuterToken := auth.Clone()
 	delete(authNoOuterToken.Metadata, "access_token")
 	if _, errMissing := executor.Execute(context.Background(), authNoOuterToken, cliproxyexecutor.Request{
@@ -1714,7 +1711,6 @@ func TestCodexExecutorForceRefreshRejectedRefreshTokenWithoutDiskRotation_Issue7
 		Metadata:             cloneSIWCMap(diskData),
 	}
 
-	// Forced refresh when disk file has NOT rotated and refresh_token matches RejectedRefreshToken must fail.
 	_, errRefresh := executor.Refresh(cliproxyauth.WithForceRefresh(context.Background()), auth.Clone())
 	if errRefresh == nil {
 		t.Fatal("expected forced Refresh on unchanged rejected refresh_token without disk rotation to return an error, got nil")

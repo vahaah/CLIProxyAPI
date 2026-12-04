@@ -1101,7 +1101,7 @@ func logAntigravityClaudeGeminiSignatureSanitize(modelName, action, reason strin
 // FunctionCallGroup represents a group of function calls and their responses
 type FunctionCallGroup struct {
 	ResponsesNeeded int
-	CallIDs         []string // ordered function call IDs for matching responses when extras exist
+	CallIDs         []string
 	CallNames       []string // ordered function call names for backfilling empty response names
 }
 
@@ -1122,7 +1122,6 @@ func selectGroupResponses(collected []ojson.Result, group *FunctionCallGroup) ([
 		return collected[:needed], collected[needed:]
 	}
 
-	// Single O(M) pass over collected responses to index id and name once per part.
 	byID := make(map[string][]int, len(collected))
 	byName := make(map[string][]int, len(collected))
 	var emptyNameIdxs []int
@@ -1470,8 +1469,6 @@ func fixCLIToolResponseDocAt(doc *ojson.Doc, prefix string) (bool, error) {
 				appendFunctionResponses(groupResponses, group)
 			}
 			if len(pendingGroups) == 0 {
-				// Any remaining responses in this turn have no preceding functionCall group
-				// to match and must not leak into subsequent model turns.
 				collectedResponses = nil
 			}
 			if len(otherPartsInThisContent) > 0 && value.IsObject() {
@@ -1552,7 +1549,6 @@ func fixCLIToolResponseDocAt(doc *ojson.Doc, prefix string) (bool, error) {
 	}
 	flushDeferredOtherContents()
 
-	// Update the document with the new contents
 	_ = doc.SetRawBytes(contentsPath, translatorcommon.JoinRawArray(contentItems))
 	return true, nil
 }

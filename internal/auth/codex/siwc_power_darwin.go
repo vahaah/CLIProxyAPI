@@ -21,7 +21,6 @@ func siwcRefreshReadiness(ctx context.Context) error {
 func codexRefreshReadiness(ctx context.Context, label string) error {
 	probeCtx, cancelProbe := context.WithTimeout(ctx, 2*time.Second)
 	defer cancelProbe()
-	// shortcut: checks entry state; use native sleep coordination if in-flight sleep still breaks renewal.
 	state, errState := ReadSIWCSystemState(probeCtx)
 	if errState != nil {
 		return fmt.Errorf("%s renewal deferred: macOS power state unavailable: %w: %w", label, errState, ErrSIWCRefreshDeferred)

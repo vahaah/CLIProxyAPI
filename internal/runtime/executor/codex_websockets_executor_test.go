@@ -2763,8 +2763,6 @@ func TestCodexWebsockets_KeepalivePingDuringUpload_WithSession(t *testing.T) {
 			return
 		}
 
-		// The held client write is released together with the pong. Wait until the
-		// request frame arrives before writing the terminal event and closing.
 		select {
 		case <-payloadReceived:
 		case <-time.After(5 * time.Second):

@@ -131,9 +131,6 @@ func (j *FileRefreshJournal) RefreshRelease(ctx context.Context, key string) err
 	return syncRefreshDirectory(filepath.Dir(path))
 }
 
-// Sync every directory entry that can have been created by MkdirAll before
-// permitting an exchange. Canonicalize symlinks so newly-created target
-// ancestors, rather than just the spelling of the configured path, are durable.
 func syncRefreshClaimDirectories(path string) error {
 	canonical, errCanonical := filepath.EvalSymlinks(path)
 	if errCanonical != nil {

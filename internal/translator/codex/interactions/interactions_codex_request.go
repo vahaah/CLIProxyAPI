@@ -456,9 +456,6 @@ func setInteractionsCodexRawIfDifferent(out []byte, path string, value ojson.Res
 	return updated
 }
 
-// ensureInteractionsCodexEncryptedContentIncludeDoc makes the outbound request
-// ask the upstream for encrypted reasoning content so a signature can come
-// back for replay.
 func ensureInteractionsCodexEncryptedContentIncludeDoc(doc *ojson.Doc, root ojson.Result) {
 	const reasoningEncryptedContent = "reasoning.encrypted_content"
 	include := root.Get("include")

@@ -2304,8 +2304,6 @@ func (c *Client) RunConfigSubscriberLifetime(ctx context.Context, onConfig func(
 			_, timeout := c.subscriptionParameters()
 			event, errReceive := receiveSubscriptionEvent(receiveCtx, pubsub, sampler, lastHeartbeat.Add(timeout))
 			if errReceive == nil {
-				// Only a persisted heartbeat PONG renews liveness. Config, cluster traffic,
-				// and RTT echoes cannot extend the deadline while the consumer is busy.
 				if pong, ok := event.(*redis.Pong); ok && pong != nil && pong.Payload == "" {
 					lastHeartbeat = time.Now()
 				}
@@ -2393,7 +2391,6 @@ func (c *Client) RunConfigSubscriberLifetime(ctx context.Context, onConfig func(
 	}
 }
 
-// receiveSubscriptionEvent preserves the absolute heartbeat deadline across ordinary messages.
 func receiveSubscriptionEvent(ctx context.Context, pubsub *redis.PubSub, sampler *clusterRTTSampler, deadline time.Time) (any, error) {
 	for {
 		remaining := time.Until(deadline)

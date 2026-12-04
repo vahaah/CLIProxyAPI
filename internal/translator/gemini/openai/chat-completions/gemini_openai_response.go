@@ -255,7 +255,6 @@ func ConvertGeminiResponseToOpenAI(_ context.Context, _ string, originalRequestR
 	// Iterate over all candidates to support candidate_count > 1.
 	if candidates.IsArray() {
 		candidates.ForEach(func(_, candidate ojson.Result) bool {
-			// Create a Doc from baseTemplate for the current candidate.
 			templateDoc := ojson.NewDoc(baseTemplate)
 
 			// Set the specific index for this candidate.

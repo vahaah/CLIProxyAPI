@@ -490,8 +490,6 @@ func TestApplyCodexClientModelMetadataPreservesMultiAgentVersionWhenDisabled(t *
 
 func TestCodexClientModelsResponseAppliesMaxContextLengthOverride(t *testing.T) {
 	const wantOverride = 1048576
-	// Non-template models inherit context windows from the catalog's
-	// default template (currently the gpt-5.5 entry).
 	_, defaultTemplate, errLoadTemplates := loadCodexClientModelTemplates()
 	if errLoadTemplates != nil || defaultTemplate == nil {
 		t.Fatalf("load codex client model templates: %v", errLoadTemplates)
@@ -953,8 +951,6 @@ func TestCodexClientModelsResponse_UnrelatedCustomProviderRetainsFallback(t *tes
 	if got := stringModelValue(entry, "slug"); got != "my-unrelated-custom-model" {
 		t.Errorf("slug = %q, want my-unrelated-custom-model", got)
 	}
-	// The fallback clones the catalog's default template (currently the
-	// gpt-5.5 entry); comp_hash is inherited from it verbatim.
 	_, defaultTemplate, errLoadTemplates := loadCodexClientModelTemplates()
 	if errLoadTemplates != nil || defaultTemplate == nil {
 		t.Fatalf("load codex client model templates: %v", errLoadTemplates)
@@ -1584,7 +1580,6 @@ func TestCodexClientModelsResponse_DevinDisplayName(t *testing.T) {
 			"id":           "devin/gpt-6-astra",
 			"display_name": "GPT-6 Astra",
 		},
-		// 2. Template Devin model without display_name (inherits the template's display_name)
 		{
 			"id": "devin/gpt-5.5",
 		},

@@ -4065,7 +4065,6 @@ func testServerResponsesWebsocketReauthorizesEachTurn(t *testing.T, requestLog b
 	}))
 	defer func() {
 		httpServer.Close()
-		// Close does not wait for hijacked WebSocket handlers or their logging middleware.
 		requests.Wait()
 	}()
 

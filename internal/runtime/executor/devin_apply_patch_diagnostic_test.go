@@ -118,7 +118,6 @@ func TestDevinApplyPatchRejectionCarriesLogDiagnostic(t *testing.T) {
 					_, errPatch = exec.Execute(t.Context(), auth, req, opts)
 				}
 
-				// The client-facing contract is unchanged.
 				assertTask6PatchError(t, errPatch)
 				var diagnosticErr interface{ LogDiagnostic() string }
 				if !errors.As(errPatch, &diagnosticErr) {

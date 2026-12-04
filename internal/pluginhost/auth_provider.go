@@ -1110,7 +1110,6 @@ func (h *Host) RefreshAuth(ctx context.Context, auth *coreauth.Auth) (refreshed 
 	return next, true, nil
 }
 
-// explicitPortalHint must be resolved before merging existing auth fields.
 func preserveAuthOAuthProviderMetadata(data *pluginapi.AuthData, auth *coreauth.Auth, explicitPortalHint string) {
 	if data == nil || auth == nil {
 		return

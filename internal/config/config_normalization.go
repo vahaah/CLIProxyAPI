@@ -112,8 +112,6 @@ func (cfg *Config) SanitizeClaudeHeaderDefaults() {
 	cfg.ClaudeHeaderDefaults.Timezone = strings.TrimSpace(cfg.ClaudeHeaderDefaults.Timezone)
 }
 
-// normalizeClaudeEntrypointNames trims and lowercases entrypoint names,
-// dropping empty and duplicate entries while keeping the configured order.
 func normalizeClaudeEntrypointNames(names []string) []string {
 	if len(names) == 0 {
 		return nil

@@ -72,7 +72,6 @@ func (m *codexChatToolMetadata) resolve(original []byte) {
 	}
 }
 
-// collectChatToolWinners normalizes nested Chat custom declarations for Responses metadata.
 func collectChatToolWinners(original []byte) map[string]util.ResponsesToolDescriptor {
 	root := util.ParseGJSONBytesNoCopy(original)
 	var doc *ojson.Doc
@@ -1101,7 +1100,6 @@ func codexResponseServiceTier(response ojson.Result) string {
 	return strings.TrimSpace(tier.Str)
 }
 
-// setCodexCacheWriteTokensDoc preserves the upstream integer without float conversion.
 func setCodexCacheWriteTokensDoc(doc *ojson.Doc, usage ojson.Result) {
 	value := usage.Get("input_tokens_details.cache_write_tokens")
 	if !value.Exists() || value.Type == ojson.Null {

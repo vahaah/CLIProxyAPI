@@ -27,19 +27,6 @@ const (
 	defaultFableResponsesMaxTokens  = 64000
 )
 
-// ConvertOpenAIResponsesRequestToClaude transforms an OpenAI Responses API request
-// into a Claude Messages API request using only gjson/sjson for JSON handling.
-// It supports:
-//   - instructions, input[].role==system and input[].role==developer -> separate
-//     top-level system blocks, in source order; text-only system and developer
-//     items after the first conversation item stay in place as role=system
-//     turns unless WithTopLevelSystemItems pins the top-level path
-//   - input[].type==message with input_text/output_text -> user/assistant messages
-//   - function_call/custom_tool_call -> assistant tool_use
-//   - function_call_output/custom_tool_call_output -> user tool_result
-//   - top-level tools and input[].additional_tools -> Claude tools[].input_schema
-//   - max_output_tokens -> max_tokens
-//   - stream passthrough via parameter
 func ConvertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte, stream bool) ([]byte, error) {
 	return convertOpenAIResponsesRequestToClaude(context.Background(), modelName, inputRawJSON, stream, false, ClientToolSearchEnabled())
 
@@ -152,15 +139,6 @@ func convertOpenAIResponsesRequestToClaude(ctx context.Context, modelName string
 		_ = outDoc.Set("speed", "fast")
 	}
 
-	// Instructions and leading system-level items become separate top-level
-	// Claude blocks in source order. Eligible later items keep their position in
-	// the conversation as role=system turns, because clients such as Codex append
-	// them on later turns and moving them ahead of the history would invalidate
-	// Claude's prompt-cache prefix. The executor pins every item to the top
-	// level before translation when model compatibility or wire policy requires
-	// it, and still owns the final placement of the leading blocks. Both paths
-	// keep source text, block boundaries and cache_control, and never downgrade
-	// system-level items to user text.
 	messageCapacity := root.Get("input.#").Int()
 	if messageCapacity == 0 && root.Get("input").Type == ojson.String {
 		messageCapacity = 1
@@ -228,10 +206,6 @@ func convertOpenAIResponsesRequestToClaude(ctx context.Context, modelName string
 	var pendingThinkingResponseID string
 	pendingThinkingBlockIndex := -1
 	var turnHasEmptyWebSearchResult bool
-	// Anthropic accepts a role=system turn only after a user message and before
-	// an assistant message or the end of messages. Mid-session system items are
-	// therefore queued until a user message is emitted, which may be the user
-	// message still being accumulated or a later one, and placed right after it.
 	var pendingSystemEntryIndices []int
 	appendMessage := func(msg []byte) {
 		messageBlocks = append(messageBlocks, msg)
@@ -430,7 +404,6 @@ func convertOpenAIResponsesRequestToClaude(ctx context.Context, modelName string
 	webSearchHistory := scanResponsesWebSearchHistory(inputItems)
 
 	for itemIndex, item := range inputItems {
-		// System-level items are top-level blocks unless queued as in-place turns.
 		if isResponsesSystemLevelRole(item.Get("role").String()) {
 			if entryIdx, ok := systemInputEntryByIndex[itemIndex]; ok && systemInputEntries[entryIdx].eligible {
 				pendingSystemEntryIndices = append(pendingSystemEntryIndices, entryIdx)
@@ -727,16 +700,12 @@ func convertOpenAIResponsesRequestToClaude(ctx context.Context, modelName string
 		}
 	}
 	flushPendingMessage()
-	// Every system-level input item that was not emitted as an in-place turn
-	// (leading items, ineligible items, and queued items with no following user
-	// message) becomes a top-level system block in its original source order.
 	for _, entry := range systemInputEntries {
 		if !entry.emitted {
 			systemBlocks = append(systemBlocks, entry.blocks...)
 		}
 	}
 	pendingSystemEntryIndices = nil
-	// The structured-output instruction stays the last system block.
 	formatResult := root.Get("text.format")
 	if !formatResult.Exists() {
 		formatResult = root.Get("response_format")
@@ -983,8 +952,6 @@ func WithTopLevelSystemItems(ctx context.Context, topLevel bool) context.Context
 	return context.WithValue(ctx, topLevelSystemItemsContextKey{}, topLevel)
 }
 
-// topLevelSystemItemsFor returns the value pinned in ctx or, when ctx carries
-// none, whether modelName rejects mid-conversation role=system turns.
 func topLevelSystemItemsFor(ctx context.Context, modelName string) bool {
 	if ctx != nil {
 		if topLevel, ok := ctx.Value(topLevelSystemItemsContextKey{}).(bool); ok {
@@ -994,11 +961,6 @@ func topLevelSystemItemsFor(ctx context.Context, modelName string) bool {
 	return util.IsClaudeLegacySystemReminderModel(modelName)
 }
 
-// responsesSystemItemToClaudeBlocks converts one system-level input item into
-// Claude system blocks: one text block per non-blank text part, a blank part's
-// cache_control moved to the preceding block, the item's cache_control on its
-// last block, and a typed marker for each unsupported part so the executor can
-// report it instead of dropping it.
 func responsesSystemItemToClaudeBlocks(item ojson.Result) [][]byte {
 	var blockDocs []*ojson.Doc
 	attachCacheControlToLast := func(source ojson.Result) {
@@ -1073,15 +1035,11 @@ func attachClaudeCacheControlDoc(doc *ojson.Doc, src ojson.Result) bool {
 	return doc.SetRaw("cache_control", src.Get("cache_control").Raw) == nil
 }
 
-// isResponsesMessageItem reports whether an input item is a message, which is
-// the only item shape that can become a role=system turn.
 func isResponsesMessageItem(item ojson.Result) bool {
 	typ := item.Get("type").String()
 	return typ == "" || typ == "message"
 }
 
-// claudeBlocksAreAllText reports whether blocks is non-empty and holds only
-// text blocks, the content a role=system turn can carry besides tool changes.
 func claudeBlocksAreAllText(blocks [][]byte) bool {
 	if len(blocks) == 0 {
 		return false

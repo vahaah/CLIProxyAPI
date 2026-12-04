@@ -192,8 +192,6 @@ func (s *ObjectTokenStore) ensureRefreshConditionalCreate(ctx context.Context) e
 	if s.refreshProbeReady {
 		return nil
 	}
-	// Cache only positive evidence. A temporary storage outage must not
-	// permanently reject new authorizations after the backend recovers.
 	if errProbe := s.probeRefreshConditionalCreate(ctx); errProbe != nil {
 		return errProbe
 	}

@@ -154,8 +154,6 @@ func (m *Manager) queueRefreshUnschedule(authID string) {
 	loop.remove(authID)
 }
 
-// codexAutoRefreshUnavailable mirrors the executor's local renewal requirements.
-// Runtime evaluators and Home retain control over their own refresh mechanisms.
 func (m *Manager) codexAutoRefreshUnavailable(a *Auth, now time.Time) bool {
 	if a == nil || !strings.EqualFold(strings.TrimSpace(a.Provider), "codex") || m.HomeEnabled() {
 		return false
@@ -163,7 +161,6 @@ func (m *Manager) codexAutoRefreshUnavailable(a *Auth, now time.Time) bool {
 	if evaluator, ok := a.Runtime.(RefreshEvaluator); ok && evaluator != nil {
 		return false
 	}
-	// Intentionally ignore refreshToken: the local Codex executor only reads refresh_token.
 	if authMetadataString(a, "refresh_token") != "" {
 		return false
 	}
@@ -844,7 +841,6 @@ func applyPreservedRenewalState(existing, updated *Auth, mode updateAuthMode, no
 		}
 		upstreamVerified := updated.CodexRefreshPatch == nil || updated.CodexRefreshPatch.UpstreamRefreshed()
 		if !upstreamVerified {
-			// Disk-only credential adoption during Refresh: treat as a newly loaded grant awaiting its first renewal.
 			updated.RequiresSignIn = false
 			updated.RefreshError = nil
 			updated.RejectedRefreshToken = ""
@@ -2059,7 +2055,6 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 		}
 	}
 
-	// Do not repeatedly submit an unchanged refresh grant already known to be terminally rejected.
 	if !forceRefresh && authHasUnchangedRejectedRefreshToken(auth) {
 		checkNow := time.Now()
 		accessTokenRejected := failedAccessToken != "" && authMatchesTokenPartition(auth, failedAccessToken)

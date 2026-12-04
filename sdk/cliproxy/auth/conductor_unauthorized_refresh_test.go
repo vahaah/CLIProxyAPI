@@ -886,7 +886,6 @@ func TestManager_CodexTerminalRenewalRecoveryLifecycle_Issue5783(t *testing.T) {
 		t.Fatalf("register backup: %v", errReg)
 	}
 
-	// 1. Proactive refresh fails with terminal refresh_token_reused while access_token is still valid.
 	m.refreshAuth(ctx, primary.ID)
 	if got := executor.RefreshCalls(); got != 1 {
 		t.Fatalf("RefreshCalls = %d, want 1", got)
@@ -905,18 +904,15 @@ func TestManager_CodexTerminalRenewalRecoveryLifecycle_Issue5783(t *testing.T) {
 	if afterFirstFailure.RefreshError == nil || afterFirstFailure.RefreshError.Code != "refresh_token_reused" {
 		t.Fatalf("RefreshError = %+v, want code refresh_token_reused", afterFirstFailure.RefreshError)
 	}
-	// NextRefreshAfter must be deferred to access_token expiry (~24h), not 5m retry storm.
 	if afterFirstFailure.NextRefreshAfter.Before(futureExpiry.Add(-time.Minute)) {
 		t.Fatalf("NextRefreshAfter = %v, want deferred until access_token expiry %v", afterFirstFailure.NextRefreshAfter, futureExpiry)
 	}
 
-	// 2. Repeated unchanged refresh attempts before expiry must NOT call upstream Refresh again.
 	m.refreshAuth(ctx, primary.ID)
 	if got := executor.RefreshCalls(); got != 1 {
 		t.Fatalf("repeated refreshAuth with unchanged rejected grant called Refresh %d times, want 1", got)
 	}
 
-	// 3. Ordinary inference on primary remains usable while access_token is unexpired, and does not clear RequiresSignIn/RefreshError.
 	resp, errExec := m.Execute(ctx, []string{"codex"}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{})
 	if errExec != nil {
 		t.Fatalf("Execute error = %v, want success on primary", errExec)
@@ -929,7 +925,6 @@ func TestManager_CodexTerminalRenewalRecoveryLifecycle_Issue5783(t *testing.T) {
 		t.Fatalf("successful inference cleared renewal failure state: RequiresSignIn=%v RefreshError=%+v", afterExec.RequiresSignIn, afterExec.RefreshError)
 	}
 
-	// 4. Transient refresh failure on backup follows bounded retry and does NOT require permanent re-authentication.
 	executor.mu.Lock()
 	executor.refreshErr = errors.New("token refresh failed with status 503: service unavailable")
 	executor.mu.Unlock()
@@ -942,7 +937,6 @@ func TestManager_CodexTerminalRenewalRecoveryLifecycle_Issue5783(t *testing.T) {
 		t.Fatalf("transient NextRefreshAfter = %v, want ~5m backoff", afterTransient.NextRefreshAfter)
 	}
 
-	// 5. While access_token is still valid on primary, a genuine 429 quota cooldown is recorded before access expiry.
 	retryAfter := 30 * time.Minute
 	m.MarkResult(ctx, Result{
 		AuthID:          primary.ID,
@@ -953,7 +947,6 @@ func TestManager_CodexTerminalRenewalRecoveryLifecycle_Issue5783(t *testing.T) {
 		Error:           &Error{HTTPStatus: http.StatusTooManyRequests, Message: "quota exceeded"},
 	})
 
-	// At access expiry, the unrenewable primary credential becomes unavailable without extra upstream refresh calls, and backup serves traffic.
 	m.mu.Lock()
 	if cur := m.auths[primary.ID]; cur != nil {
 		cur.Metadata["expired"] = now.Add(-time.Minute).Format(time.RFC3339)
@@ -978,7 +971,6 @@ func TestManager_CodexTerminalRenewalRecoveryLifecycle_Issue5783(t *testing.T) {
 		t.Fatalf("Execute at primary expiry payload = %q, want backup", got)
 	}
 
-	// 6. Fresh sign-in clears superseded auth failures while preserving active quota cooldown, and distinguishes awaiting_first_renewal from renewal_verified.
 	relogged := afterExpiry.Clone()
 	relogged.Metadata["access_token"] = "relogged-access-token"
 	relogged.Metadata["refresh_token"] = "relogged-refresh-token"
@@ -997,21 +989,18 @@ func TestManager_CodexTerminalRenewalRecoveryLifecycle_Issue5783(t *testing.T) {
 		t.Fatalf("expected active quota cooldown preserved after relogin, got unavailable=%v stage=%q", afterRelogin.Unavailable, afterRelogin.RecoveryStageAt(now))
 	}
 
-	// Release quota cooldown and verify streaming completion vs incomplete stream.
 	_, _, _ = m.ResetQuota(ctx, primary.ID)
 	afterReset, _ := m.GetByID(primary.ID)
 	if afterReset.InferenceVerified || afterReset.RecoveryStageAt(now) != RecoveryStageLoaded {
 		t.Fatalf("expected stage loaded before inference verification, got Verified=%v stage=%q", afterReset.InferenceVerified, afterReset.RecoveryStageAt(now))
 	}
 
-	// Another account's completed response does not verify primary.
 	m.MarkResult(ctx, Result{AuthID: backup.ID, Provider: "codex", Model: model, Success: true, CompletedResponse: true})
 	afterOtherSuccess, _ := m.GetByID(primary.ID)
 	if afterOtherSuccess.InferenceVerified {
 		t.Fatal("another account's inference success must not verify primary")
 	}
 
-	// Local ExecuteCount (CountTokens) on primary must NOT verify inference.
 	if _, errCount := m.ExecuteCount(ctx, []string{"codex"}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{}); errCount != nil {
 		t.Fatalf("ExecuteCount error: %v", errCount)
 	}
@@ -1020,7 +1009,6 @@ func TestManager_CodexTerminalRenewalRecoveryLifecycle_Issue5783(t *testing.T) {
 		t.Fatal("CountTokens success must not mark InferenceVerified=true")
 	}
 
-	// An HTTP 200 stream that terminates without a terminal completion event (chunk error mid-stream) must NOT verify inference.
 	executor.mu.Lock()
 	executor.streamChunkErr = &Error{HTTPStatus: http.StatusBadGateway, Message: "incomplete stream without response.completed", Retryable: true}
 	executor.mu.Unlock()
@@ -1036,7 +1024,6 @@ func TestManager_CodexTerminalRenewalRecoveryLifecycle_Issue5783(t *testing.T) {
 	}
 	_, _, _ = m.ResetQuota(ctx, primary.ID)
 
-	// A stream that closes cleanly at EOF after response.created without a completion event must NOT verify inference.
 	executor.mu.Lock()
 	executor.streamChunkErr = nil
 	executor.streamPayloads = [][]byte{[]byte(`data: {"type":"response.created"}` + "\n\n")}
@@ -1052,7 +1039,6 @@ func TestManager_CodexTerminalRenewalRecoveryLifecycle_Issue5783(t *testing.T) {
 		t.Fatal("clean EOF stream without terminal completion event must not mark InferenceVerified=true")
 	}
 
-	// A stream where delta text contains "response.completed" or finish_reason is null must NOT verify inference.
 	for _, falsePositiveChunk := range [][]byte{
 		[]byte(`data: {"choices":[{"delta":{"content":"hi"},"finish_reason":null}]}` + "\n\n"),
 		[]byte(`data: {"type":"response.output_text.delta","delta":"response.completed [DONE] message_stop"}` + "\n\n"),
@@ -1065,7 +1051,6 @@ func TestManager_CodexTerminalRenewalRecoveryLifecycle_Issue5783(t *testing.T) {
 		t.Fatal("non-generation model list JSON must not be treated as a completed execution payload")
 	}
 
-	// A stream that finishes with response.incomplete must NOT verify inference.
 	executor.mu.Lock()
 	executor.streamPayloads = [][]byte{[]byte(`data: {"type":"response.incomplete","response":{"status":"incomplete"}}` + "\n\n")}
 	executor.mu.Unlock()
@@ -1083,7 +1068,6 @@ func TestManager_CodexTerminalRenewalRecoveryLifecycle_Issue5783(t *testing.T) {
 		t.Fatal("VerifyInference must fail when stream ends with response.incomplete")
 	}
 
-	// Operator-triggered VerifyInference pins to primary, uses an isolated session and a minimal 16-token (Codex floor) prompt, and marks InferenceVerified = true upon response.completed.
 	executor.mu.Lock()
 	executor.streamPayloads = nil
 	executor.streamCalls = nil
@@ -1113,7 +1097,6 @@ func TestManager_CodexTerminalRenewalRecoveryLifecycle_Issue5783(t *testing.T) {
 		t.Fatal("RenewalVerified must remain false until first automatic refresh succeeds")
 	}
 
-	// Subsequent refresh cycle verifies renewal.
 	executor.mu.Lock()
 	executor.refreshErr = nil
 	executor.refreshTokens = map[string]string{primary.ID: "rotated-access-token"}
@@ -1175,7 +1158,6 @@ func TestManager_StaleRefreshFailureDoesNotPoisonReloggedCredential_Issue5783(t 
 
 	<-refreshStarted
 
-	// While the old refresh is in flight, operator completes re-login with a new grant.
 	relogged := auth.Clone()
 	relogged.Metadata["access_token"] = "new-access-token"
 	relogged.Metadata["refresh_token"] = "new-refresh-token"
@@ -1184,7 +1166,6 @@ func TestManager_StaleRefreshFailureDoesNotPoisonReloggedCredential_Issue5783(t 
 		t.Fatalf("Update relogged auth: %v", errUpdate)
 	}
 
-	// Release the stale in-flight refresh failure.
 	close(releaseRefresh)
 	<-refreshDone
 
@@ -1200,7 +1181,6 @@ func TestManager_StaleRefreshFailureDoesNotPoisonReloggedCredential_Issue5783(t 
 		t.Fatalf("expected active credential after stale refresh discard, got status=%s unavailable=%v", after.Status, after.Unavailable)
 	}
 
-	// Also verify that if a credential is replaced while VerifyInference is in flight, VerifyInference returns a superseded error and does NOT mark the new credential verified.
 	verifyStarted := make(chan struct{})
 	releaseVerify := make(chan struct{})
 	var verifyOnce sync.Once
@@ -1237,8 +1217,6 @@ func TestManager_StaleRefreshFailureDoesNotPoisonReloggedCredential_Issue5783(t 
 		t.Fatal("new credential version must not inherit InferenceVerified from superseded in-flight VerifyInference")
 	}
 
-	// Also verify that if Store.Save blocks during a non-secret Update while a terminal refresh failure is recorded concurrently,
-	// the terminal RequiresSignIn and RejectedRefreshToken state is preserved when Store.Save completes.
 	saveStarted := make(chan struct{})
 	releaseSave := make(chan struct{})
 	var saveOnce sync.Once
@@ -1342,14 +1320,12 @@ func TestManager_AccessTokenOnlyUpdateAndDiskAdoption_Issue5783(t *testing.T) {
 	if !broken.RequiresSignIn {
 		t.Fatal("expected RequiresSignIn=true after terminal refresh error")
 	}
-	// Mark old access_token as inference-verified before replacing only access_token.
 	m.MarkResult(ctx, Result{AuthID: auth.ID, Provider: "codex", Model: "gpt-5.5", Success: true, CompletedResponse: true})
 	verifiedOld, _ := m.GetByID(auth.ID)
 	if !verifiedOld.InferenceVerified {
 		t.Fatal("expected InferenceVerified=true on old access_token")
 	}
 
-	// 1. Updating only access_token while keeping the same rejected refresh_token must keep RequiresSignIn=true AND reset InferenceVerified=false.
 	newExp := now.Add(36 * time.Hour).Truncate(time.Second)
 	accessOnly := verifiedOld.Clone()
 	accessOnly.Metadata["access_token"] = "at-2"
@@ -1370,7 +1346,6 @@ func TestManager_AccessTokenOnlyUpdateAndDiskAdoption_Issue5783(t *testing.T) {
 		t.Fatalf("NextRefreshAfter = %v, want deferred to new access_token expiry %v", afterAccessOnly.NextRefreshAfter, newExp)
 	}
 
-	// 2. A Refresh that only adopts disk-rotated credentials (UpstreamRefreshed=false) clears RequiresSignIn but keeps RenewalVerified=false.
 	diskPatch := codex.NewCredentialRefreshPatch(
 		afterAccessOnly.Metadata,
 		map[string]any{"access_token": "disk-at", "refresh_token": "disk-rt", "expired": newExp.Format(time.RFC3339)},
@@ -1396,8 +1371,6 @@ func TestManager_AccessTokenOnlyUpdateAndDiskAdoption_Issue5783(t *testing.T) {
 			afterDiskAdopt.RenewalVerified, afterDiskAdopt.RenewalStateAt(now))
 	}
 
-	// 3. When a credential has both outer refresh_token and a healthy siwc.refresh_token, an outer terminal refresh failure
-	// must NOT poison the healthy siwc.refresh_token or prevent recovery when only the outer refresh_token is re-authenticated.
 	siwcAuth := &Auth{
 		ID:       "codex-siwc-outer.json",
 		FileName: "codex-siwc-outer.json",
@@ -1459,8 +1432,6 @@ func TestManager_AccessTokenOnlyUpdateAndDiskAdoption_Issue5783(t *testing.T) {
 			afterOuterRelogin.RequiresSignIn, afterOuterRelogin.RefreshError)
 	}
 
-	// 4. Conversely, a real SIWC HTTP 401 refresh error ("OpenAI OAuth token request failed (401): ...") must only mark
-	// RejectedSIWCRefreshToken and allow recovery when only the SIWC refresh_token is re-bound.
 	executor.mu.Lock()
 	executor.refreshErr = codex.WrapSIWCRefreshError(errors.New(`OpenAI OAuth token request failed (401): {"error":{"code":"refresh_token_reused","message":"SIWC refresh token already used"}}`))
 	executor.mu.Unlock()
@@ -1486,8 +1457,6 @@ func TestManager_AccessTokenOnlyUpdateAndDiskAdoption_Issue5783(t *testing.T) {
 			afterSIWCRebind.RequiresSignIn, afterSIWCRebind.RefreshError)
 	}
 
-	// 4b. A partial refresh where SIWC succeeds but outer refresh fails terminally (recorded on CodexRefreshPatch)
-	// must NOT clear RequiresSignIn or mark RenewalVerified=true.
 	partialPatch := codex.NewCredentialRefreshPatch(
 		afterSIWCRebind.Metadata,
 		afterSIWCRebind.Metadata,
@@ -1517,8 +1486,6 @@ func TestManager_AccessTokenOnlyUpdateAndDiskAdoption_Issue5783(t *testing.T) {
 	}
 	executor.mu.Lock()
 	executor.refreshPatch = nil
-	// A subsequent transient 503 failure on the healthy SIWC partition must NOT clear RequiresSignIn
-	// or overwrite the terminal outer RefreshError.
 	executor.refreshErr = errors.New(`OpenAI OAuth token request failed (503): service unavailable`)
 	executor.mu.Unlock()
 	m.refreshAuth(ctx, siwcAuth.ID)
@@ -1535,9 +1502,6 @@ func TestManager_AccessTokenOnlyUpdateAndDiskAdoption_Issue5783(t *testing.T) {
 	executor.refreshErr = nil
 	executor.mu.Unlock()
 
-	// 4c. Bidirectional automatic refresh (m.shouldRefresh + m.refreshAuth) when one partition is rejected
-	// and the other partition is healthy and due for refresh:
-	// Direction 1: outer is rejected ("fresh-outer-rt"), while SIWC is healthy ("fresh-siwc-rt") and due for refresh.
 	nowCheck := time.Now().UTC()
 	siwcDueClone := afterPartial.Clone()
 	siwcDueClone.Metadata["siwc"] = map[string]any{
@@ -1559,7 +1523,6 @@ func TestManager_AccessTokenOnlyUpdateAndDiskAdoption_Issue5783(t *testing.T) {
 		t.Fatalf("m.refreshAuth must invoke executor for healthy SIWC partition, calls=%d want %d", executor.RefreshCalls(), callsBeforeAutoSIWC+1)
 	}
 
-	// Direction 2: SIWC is rejected, while outer is healthy and due for refresh.
 	outerHealthyClone := currentSIWCDue.Clone()
 	outerHealthyClone.Metadata["refresh_token"] = "brand-new-outer-rt"
 	outerHealthyClone.Metadata["expired"] = nowCheck.Add(10 * time.Minute).Format(time.RFC3339)
@@ -1593,8 +1556,6 @@ func TestManager_AccessTokenOnlyUpdateAndDiskAdoption_Issue5783(t *testing.T) {
 		t.Fatalf("m.refreshAuth must invoke executor for healthy outer partition, calls=%d want %d", executor.RefreshCalls(), callsBeforeAutoOuter+1)
 	}
 
-	// 5. Disable -> watcher file reload -> re-enable transition must preserve terminal renewal state
-	// when the rejected refresh token is unchanged.
 	disableAuth := &Auth{
 		ID:       "codex-disable-reload.json",
 		FileName: "codex-disable-reload.json",
@@ -1616,7 +1577,6 @@ func TestManager_AccessTokenOnlyUpdateAndDiskAdoption_Issue5783(t *testing.T) {
 	executor.mu.Unlock()
 	m.refreshAuth(ctx, disableAuth.ID)
 
-	// Simulate watcher loading a disabled snapshot from disk (runtime fields are zeroed on fresh disk load).
 	disabledFromDisk := &Auth{
 		ID:       disableAuth.ID,
 		FileName: disableAuth.FileName,
@@ -1634,7 +1594,6 @@ func TestManager_AccessTokenOnlyUpdateAndDiskAdoption_Issue5783(t *testing.T) {
 	if _, errUpdDis := m.Update(ctx, disabledFromDisk); errUpdDis != nil {
 		t.Fatalf("Update(disabledFromDisk) error: %v", errUpdDis)
 	}
-	// Simulate watcher loading the re-enabled snapshot from disk with the same unchanged refresh token.
 	reenabledFromDisk := &Auth{
 		ID:       disableAuth.ID,
 		FileName: disableAuth.FileName,
@@ -1664,8 +1623,6 @@ func TestManager_AccessTokenOnlyUpdateAndDiskAdoption_Issue5783(t *testing.T) {
 			executor.RefreshCalls(), callsBeforeReenableRefresh)
 	}
 
-	// 6. Dual-partition refresh failure where outer fails with transient 503 and SIWC fails with terminal 401 refresh_token_reused
-	// must still record SIWC's terminal rejection and RequiresSignIn=true.
 	dualFailAuth := &Auth{
 		ID:       "codex-dual-fail.json",
 		FileName: "codex-dual-fail.json",
@@ -1708,7 +1665,6 @@ func TestManager_AccessTokenOnlyUpdateAndDiskAdoption_Issue5783(t *testing.T) {
 	executor.refreshErr = nil
 	executor.mu.Unlock()
 
-	// 7. VerifyInference must resolve model prefix and OAuth model aliases before calling executor.
 	m.SetOAuthModelAlias(map[string][]internalconfig.OAuthModelAlias{
 		"codex": {{Name: "gpt-5.5", Alias: "codex-verified"}},
 	})
@@ -1746,9 +1702,6 @@ func TestManager_AccessTokenOnlyUpdateAndDiskAdoption_Issue5783(t *testing.T) {
 		t.Fatalf("VerifyInference must resolve prefix+alias to upstream model gpt-5.5, got %q", gotModel)
 	}
 
-	// 8. Concurrent relogin of the failed partition before a partial refresh commits must NOT poison
-	// the newly relogged partition in either direction (outer failed + SIWC refreshed, or SIWC failed + outer refreshed).
-	// Direction A: outer failed on old token while SIWC refreshed; outer relogged before UpdateRefreshedAuth commits.
 	raceBaseA, _ := m.GetByID(siwcAuth.ID)
 	reloggedOuterA := raceBaseA.Clone()
 	reloggedOuterA.Metadata["access_token"] = "relogged-outer-at-A"
@@ -1779,7 +1732,6 @@ func TestManager_AccessTokenOnlyUpdateAndDiskAdoption_Issue5783(t *testing.T) {
 			mergedA.RequiresSignIn, mergedA.RejectedRefreshToken, mergedA.RenewalVerified)
 	}
 
-	// Direction B: SIWC failed on old token while outer refreshed; SIWC rebound before UpdateRefreshedAuth commits.
 	raceBaseB, _ := m.GetByID(siwcAuth.ID)
 	reboundSIWCB := raceBaseB.Clone()
 	reboundSIWCB.Metadata["siwc"] = map[string]any{
@@ -1810,7 +1762,6 @@ func TestManager_AccessTokenOnlyUpdateAndDiskAdoption_Issue5783(t *testing.T) {
 			mergedB.RequiresSignIn, mergedB.RejectedSIWCRefreshToken, mergedB.RenewalVerified)
 	}
 
-	// 5. Secrets straddling the ~300-character truncation boundary must be redacted before truncation.
 	padding := make([]byte, 285)
 	for i := range padding {
 		padding[i] = 'x'
@@ -1836,8 +1787,6 @@ func TestManager_ForceRefreshAuth_SignInRequiredDoesNotReadmitDeadCredential_Iss
 	now := time.Now().UTC().Truncate(time.Second)
 	futureExp := now.Add(6 * time.Hour)
 
-	// Single-account pool where the access_token has future nominal expiry, but upstream rejects it with 401
-	// and refresh fails terminally with refresh_token_reused.
 	auth := &Auth{
 		ID:       "codex-single-7135.json",
 		FileName: "codex-single-7135.json",
@@ -1868,7 +1817,6 @@ func TestManager_ForceRefreshAuth_SignInRequiredDoesNotReadmitDeadCredential_Iss
 		t.Fatalf("register auth: %v", errReg)
 	}
 
-	// Initial inference triggers 401 + terminal refresh failure -> quarantines credential.
 	_, errInit := m.Execute(ctx, []string{"codex"}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{})
 	if errInit == nil {
 		t.Fatal("expected initial Execute to fail with 401")
@@ -1878,8 +1826,6 @@ func TestManager_ForceRefreshAuth_SignInRequiredDoesNotReadmitDeadCredential_Iss
 		t.Fatalf("precondition failed: Unavailable=%v Status=%s RequiresSignIn=%v", beforeForce.Unavailable, beforeForce.Status, beforeForce.RequiresSignIn)
 	}
 
-	// Simulate an executor returning (auth, nil) with nil CodexRefreshPatch and unchanged tokens when
-	// refresh_token is already in RejectedRefreshToken and disk did not rotate.
 	executor.mu.Lock()
 	executor.refreshErr = nil
 	executor.refreshPatch = nil
@@ -1899,7 +1845,6 @@ func TestManager_ForceRefreshAuth_SignInRequiredDoesNotReadmitDeadCredential_Iss
 		t.Fatalf("RejectedAccessToken = %q, want %q preserved", afterForce.RejectedAccessToken, "revoked-access-token")
 	}
 
-	// Next inference must fail with 503 auth_unavailable without attempting upstream Execute on the dead credential.
 	execCallsBefore := len(executor.ExecuteCalls())
 	_, errAfterForce := m.Execute(ctx, []string{"codex"}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{})
 	if errAfterForce == nil {
@@ -1913,8 +1858,6 @@ func TestManager_ForceRefreshAuth_SignInRequiredDoesNotReadmitDeadCredential_Iss
 		t.Fatalf("dead credential was selected for inference after ForceRefreshAuth (%d -> %d execute calls)", execCallsBefore, gotCalls)
 	}
 
-	// Even if an inactive SIWC partition rotates while use_siwc=false and the active outer token remains rejected,
-	// the credential must remain Unavailable=true and Status=StatusError.
 	withSIWC := afterForce.Clone()
 	withSIWC.Metadata["use_siwc"] = false
 	withSIWC.Metadata["siwc"] = map[string]any{

@@ -72,7 +72,6 @@ func convertClaudeRequestToOpenAI(modelName string, inputRawJSON []byte, stream,
 	// Stream
 	_ = outDoc.Set("stream", stream)
 
-	// Thinking: Convert Claude thinking.budget_tokens and output_config.effort to OpenAI reasoning_effort
 	effort := ""
 	if v := root.Get("output_config.effort"); v.Exists() && v.Type == ojson.String {
 		effort = strings.ToLower(strings.TrimSpace(v.String()))
@@ -353,9 +352,6 @@ func convertClaudeRequestToOpenAI(modelName string, inputRawJSON []byte, stream,
 						if hasReasoning {
 							_ = msgDoc.Set("reasoning_content", reasoningContent)
 						} else if hasToolCalls && preserveThinkingBlocks && reasoningActive {
-							// Assistant turn with tool_calls but no replayable thinking text.
-							// Compat thinking upstreams (DeepSeek, Moonshot/Kimi) require
-							// reasoning_content to be present on such messages when reasoning is active.
 							_ = msgDoc.Set("reasoning_content", " ")
 						}
 
@@ -401,7 +397,6 @@ func convertClaudeRequestToOpenAI(modelName string, inputRawJSON []byte, stream,
 		translatorcommon.SetRawArrayItemsDoc(outDoc, "messages", messageItems)
 	}
 
-	// Process tools - convert Anthropic tools (and mid-conversation tool_addition definitions) to OpenAI functions
 	var toolItems [][]byte
 	var toolIndexByName map[string]int
 	if len(midConversationToolDefs) > 0 {

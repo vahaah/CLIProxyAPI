@@ -1790,7 +1790,6 @@ func TestNonStream_ContentPartsArrayThinkingAndBlockOrder(t *testing.T) {
 		t.Fatalf("convertOpenAINonStreamingToAnthropic blocks = %s, want [thinking, text]", string(emitted[0]))
 	}
 
-	// Verify top-level reasoning_content + string message.content emits [thinking, text] order
 	topLevelReasoningResp := []byte(`{"id":"chatcmpl-2","object":"chat.completion","model":"deepseek","choices":[{"index":0,"message":{"role":"assistant","content":"Final answer","reasoning_content":"Step by step"},"finish_reason":"stop"}]}`)
 	outTopLevel := ConvertOpenAIResponseToClaudeNonStream(context.Background(), "", nil, nil, topLevelReasoningResp, nil)
 	topBlocks := ojson.GetBytesNoCopy(outTopLevel, "content").Array()

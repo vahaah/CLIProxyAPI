@@ -42,30 +42,25 @@ const (
 type vertexASTNode struct {
 	kind vertexNodeKind
 
-	// Object state
 	keys       []string
 	children   map[string]*vertexASTNode
 	objNextIdx int
 
-	// Array state
 	elements   map[int]*vertexASTNode
 	maxIdx     int
 	arrNextIdx int
 
-	// String state
 	strBuf     strings.Builder
 	strEmitted int
 	strOpened  bool
 	strClosed  bool
 	stringOpen bool
 
-	// Scalar state
 	scalarRaw     string
 	scalarEmitted bool
 
 	holdUntilFinish bool
 
-	// Container emission state
 	containerOpened bool
 	containerClosed bool
 	commaEmitted    map[int]bool

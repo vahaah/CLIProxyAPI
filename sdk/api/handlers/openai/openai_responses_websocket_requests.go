@@ -107,11 +107,6 @@ func normalizeResponseSubsequentRequest(rawJSON []byte, lastRequest []byte, last
 		return normalized, bytes.Clone(normalized), nil
 	}
 
-	// A request without previous_response_id that leaves the last response's tool
-	// calls unanswered cannot extend that response: appending it to the stale turn
-	// would send those function_call items without outputs. Treat it as a
-	// replacement transcript in every upstream mode (e.g. a client-side compaction
-	// summary that carries no compaction markers).
 	prev := strings.TrimSpace(ojson.GetBytesNoCopy(rawJSON, "previous_response_id").String())
 	if prev == "" && !inputSatisfiesPendingToolCalls(nextInput, lastResponsePendingToolCallIDs) {
 		normalized := normalizeResponseTranscriptReplacement(rawJSON, lastRequest)
@@ -338,16 +333,8 @@ type responsesWebsocketMergeInputItem struct {
 	callID   string
 }
 
-// responsesWebsocketReplayPassthroughPath is the passthrough object that can
-// carry output-only upstream fields on response items.
 const responsesWebsocketReplayPassthroughPath = "internal_chat_message_metadata_passthrough"
 
-// responsesWebsocketReplaySanitizedItem removes every output-only
-// content_token_count member from a valid response item that CPA replays as
-// input, along with every passthrough object left empty. Parent and child
-// members are matched by their decoded key names, including duplicates and
-// escaped spellings. Retained members are rebuilt from raw field slices
-// without reserializing values; invalid items return unchanged.
 func responsesWebsocketReplaySanitizedItem(raw string) string {
 	if !responsesWebsocketReplayMayContainPassthroughKey(raw) || !json.Valid([]byte(raw)) {
 		return raw
@@ -363,9 +350,6 @@ func responsesWebsocketReplaySanitizedItem(raw string) string {
 	return string(cleaned)
 }
 
-// responsesWebsocketReplaySanitizedBytes is the []byte form used by upstream
-// cache recording entries. Unchanged items return the caller's slice so the
-// storage layer still performs its single detached ownership copy.
 func responsesWebsocketReplaySanitizedBytes(raw []byte) []byte {
 	if len(raw) == 0 || !json.Valid(raw) {
 		return raw
@@ -381,11 +365,6 @@ func responsesWebsocketReplaySanitizedBytes(raw []byte) []byte {
 	return cleaned
 }
 
-// responsesWebsocketReplayMayContainPassthroughKey is a conservative,
-// copy-free screen. A decoded passthrough key contains an underscore and the
-// fragments on either side of one underscore; Unicode escapes therefore
-// require the universal \\u prefix, while literal spellings contain either
-// "internal" or "chat_message_metadata_passthrough".
 func responsesWebsocketReplayMayContainPassthroughKey(raw string) bool {
 	return strings.Contains(raw, "internal") ||
 		strings.Contains(raw, "chat_message_metadata_passthrough") ||
@@ -437,9 +416,6 @@ func responsesWebsocketSanitizeReplayResult(item ojson.Result) ([]byte, bool) {
 	return out, true
 }
 
-// responsesWebsocketSanitizePassthroughObject drops every decoded
-// content_token_count member from a passthrough object. Members are collected
-// as raw slices and materialized only after a removal is confirmed.
 func responsesWebsocketSanitizePassthroughObject(passthrough ojson.Result) (string, bool, bool) {
 	members := make([]struct{ key, value string }, 0, len(passthrough.Map()))
 	removed := false
@@ -501,9 +477,6 @@ func mergeResponsesWebsocketInput(lastRequest []byte, lastResponseOutput []byte,
 		if errResponse != nil {
 			return nil, fmt.Errorf("invalid previous response output: %w", errResponse)
 		}
-		// Replayed response items become upstream input. Drop output-only
-		// fields the client never sends so another credential cannot reject
-		// them; previous-request and appended client items stay untouched.
 		for index := itemCountBeforeResponse; index < len(items); index++ {
 			items[index].raw = responsesWebsocketReplaySanitizedItem(items[index].raw)
 		}

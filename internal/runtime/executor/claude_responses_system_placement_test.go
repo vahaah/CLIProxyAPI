@@ -14,8 +14,6 @@ import (
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
 
-// responsesMidSessionPayload is a Responses request whose developer item
-// arrives after the conversation started, the shape Codex sends on later turns.
 func responsesMidSessionPayload(model string) []byte {
 	return []byte(`{"model":"` + model + `","instructions":"Top rule","input":[` +
 		`{"role":"user","content":[{"type":"input_text","text":"hi"}]},` +

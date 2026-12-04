@@ -793,7 +793,6 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 	} else {
 		applyPreservedRejectedTokens(existing, auth, mode == updateModeRefresh)
 		applyPreservedRenewalState(existing, auth, mode, now)
-		// Refresh updates must retain their outcome rather than the pending job marker.
 		if mode != updateModeRefresh {
 			if !credChanged {
 				auth.LastRefreshedAt = existing.LastRefreshedAt

@@ -8,7 +8,6 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// geminiSanitizeOptions scopes Gemini replay policy to the upstream endpoint.
 type geminiSanitizeOptions struct {
 	rejectBareTink bool
 }

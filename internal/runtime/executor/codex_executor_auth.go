@@ -297,7 +297,6 @@ func (e *CodexExecutor) refreshLocked(ctx context.Context, auth *cliproxyauth.Au
 			needSIWC = hasSIWC
 		}
 	}
-	// Explicit refresh requests must also respect the server's renewal window.
 	if earliest, okEarliest := auth.SIWCEarliestRefreshTime(); okEarliest && now.Before(earliest) {
 		needSIWC = false
 	}

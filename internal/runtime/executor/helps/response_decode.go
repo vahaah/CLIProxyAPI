@@ -59,8 +59,6 @@ func DecodeResponseBody(body io.ReadCloser, header http.Header) (io.ReadCloser, 
 		// br and deflate have none and are left as-is.
 		// The bufio wrapper preserves unread bytes so callers always see the full
 		// stream regardless of whether decompression was applied.
-		// Detection waits for the first Read: a streaming upstream may send headers long
-		// before its first byte, and peeking here would block the caller until then.
 		return &sniffedResponseBody{body: &peekableBody{Reader: bufio.NewReader(body), closer: body}}, nil
 	}
 	encodings := strings.Split(contentEncoding, ",")
@@ -147,16 +145,11 @@ func isZlibHeader(header []byte) bool {
 	return cmf&0x0f == 8 && cmf>>4 <= 7 && (uint16(cmf)<<8|uint16(flg))%31 == 0
 }
 
-// newResponseZstdReader decodes one response synchronously. The default decoder hands blocks to up
-// to four asynchronous block decoders, which costs allocations and handoff latency and gains
-// nothing on bodies that are read as they arrive.
+// The default zstd decoder hands blocks to up to four asynchronous block decoders.
 func newResponseZstdReader(reader io.Reader) (*zstd.Decoder, error) {
 	return zstd.NewReader(reader, zstd.WithDecoderConcurrency(1))
 }
 
-// sniffedResponseBody decodes a body that arrived without Content-Encoding but starts with
-// gzip or zstd magic bytes. Detection runs on the first Read and waits for more than one byte
-// only when the first byte can start a gzip or zstd frame.
 type sniffedResponseBody struct {
 	body    *peekableBody
 	once    sync.Once

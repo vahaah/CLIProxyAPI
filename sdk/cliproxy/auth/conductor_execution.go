@@ -1512,9 +1512,6 @@ func executorForAuth(executor ProviderExecutor, auth *Auth) ProviderExecutor {
 	return executor
 }
 
-// syncPreferredUpstreamError refreshes the error that terminal selection
-// will prefer over the last local failure when the attempt error gained a
-// trusted retry annotation after its result was recorded.
 func syncPreferredUpstreamError(upstreamErr *error, errExec error) {
 	if upstreamErr == nil || errExec == nil || !hasUpstreamExecutionAttempt(errExec) {
 		return

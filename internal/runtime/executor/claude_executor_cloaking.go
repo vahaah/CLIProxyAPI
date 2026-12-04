@@ -3561,10 +3561,6 @@ func applyTopLevelCacheControlToBlockDoc(doc *ojson.Doc, blockPath string, topCC
 	return doc.Delete("cache_control") == nil
 }
 
-// materializeTopLevelCacheControlDoc moves a top-level cache_control (Anthropic
-// automatic prompt caching) onto the last cacheable block in the request and
-// removes the top-level field so it participates in the 4-breakpoint limit and
-// TTL normalization/upgrades without duplicating the final breakpoint.
 func materializeTopLevelCacheControlDoc(doc *ojson.Doc) (bool, bool) {
 	if doc == nil || doc.Len() == 0 {
 		return false, false
@@ -4648,9 +4644,6 @@ func (s *claudeStreamDocScanner) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// forEachClaudeCacheControlPathDoc walks every candidate cache_control in
-// Anthropic evaluation order (tools -> system -> messages) in a single O(N)
-// pass without materializing split containers.
 func forEachClaudeCacheControlPathDoc(doc *ojson.Doc, visit func(path string, cacheControl ojson.Result) bool) {
 	if doc == nil || doc.Len() == 0 {
 		return

@@ -43,10 +43,6 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 	initialReporter *helps.UsageReporter, headers http.Header, unlock func(),
 ) *cliproxyexecutor.StreamResult {
 	streamCtx, cancel := context.WithCancel(ctx)
-	// Duplex successors bypass dispatch, including automatic steering responses.
-	// Reader usage reporting uses ctx so post-cancel failure publishing still has
-	// request metadata; writer-side local HTTP calls derive from streamCtx so an
-	// upstream websocket disconnect cancels in-flight HTTP compaction immediately.
 	followupCtx := ctx
 	writerFollowupCtx := streamCtx
 	if selection := coreusage.HomeSelectionFromContext(ctx); selection != nil {
@@ -70,8 +66,6 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 	// Serialize explicit creates against steering continuations. A response.created
 	// alone does not identify whether upstream created it automatically.
 	type codexSteerSubmission struct{ parent, eventID string }
-	// successorID is set once the response that consumes the steer has started; the steer
-	// stays outstanding until that response ends.
 	type codexAcceptedSteer struct{ parent, eventID, successorID string }
 	var unacknowledgedSteers []codexSteerSubmission
 	acceptedSteers := make(map[string]codexAcceptedSteer)
@@ -146,8 +140,6 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 	inputReady := make(chan struct{})
 	writerDone := make(chan struct{})
 	var pendingCreates [][]byte
-	// Only the writer mutates this; the loss path reads it after joining writerDone.
-	// A message the writer took from input but neither sent nor queued was never written.
 	var consumedPayload []byte
 	readyForCreate := func() bool {
 		metadataMu.Lock()
@@ -449,8 +441,6 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			}
 			payload = createDoc.Bytes()
 			nextReq, nextOpts := req, opts
-			// Dispatch already resolved aliases to the bound upstream execution model.
-			// The client model above is only used for authorization and consistency.
 			nextReq.Model = req.Model
 			nextReq.Payload = payload
 			nextOpts.OriginalRequest = payload
@@ -479,9 +469,6 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					fail(fmt.Errorf("websocket credential is no longer enabled"))
 					return false
 				}
-				// Build business settings snapshot from the turn request (before summary
-				// prompt preparation strips tools/fields) so subsequent response.append
-				// or synthetic-parent continuations inherit this turn's instructions.
 				snapshotDoc := ojson.NewDoc([]byte("{}"))
 				if reasoning := ojson.GetBytesNoCopy(nextReq.Payload, "reasoning"); reasoning.Exists() {
 					_ = snapshotDoc.SetRawBytes("reasoning", []byte(reasoning.Raw))
@@ -608,7 +595,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			}
 			prepared.sessionReceipt = sess.sessionInstructions.Sent(conn, prepared.sessionInstructions)
 			pending = append(pending, prepared)
-			consumedPayload = nil // pending owns it now, including a possibly partial write
+			consumedPayload = nil
 			metadataMu.Unlock()
 			if prepared.optimizeMultiAgentV2 || prepared.multiAgentV2Conflict {
 				sess.setMultiAgentV2Optimized(conn, prepared.optimizeMultiAgentV2 && !prepared.multiAgentV2Conflict)
@@ -824,7 +811,6 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 		reporter := initialReporter
 		outputItems := make(map[int64][]byte)
 		var outputFallback [][]byte
-		// A business rejection followed by EOF with nothing outstanding stays terminal.
 		terminalBusinessRejection := false
 		for {
 			kind, payload, errRead := readCodexWebsocketMessage(streamCtx, sess, conn, readCh)
@@ -839,12 +825,9 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				if ctx.Err() == nil {
 					var connectionErr error = &codexDuplexConnectionError{cause: errRead}
 					if preserveClassification {
-						// HTTP business failures must retain credential/cooldown policy.
 						connectionErr = errRead
 					}
 					if lost := codexWebsocketTurnTransportError(errRead); !preserveClassification && cliproxyexecutor.IsUpstreamWebsocketTurnError(lost) {
-						// Stop and join the writer first: after that nothing else is sent
-						// upstream and the outcome of every operation is known.
 						cancel()
 						<-writerDone
 						metadataMu.Lock()
@@ -859,7 +842,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 							}
 						}
 						for _, prepared := range pending {
-							if !(firstResponse && prepared == initial) { // the initial create owns the turn error
+							if !(firstResponse && prepared == initial) {
 								abandon(prepared.originalPayload, false)
 							}
 						}
@@ -886,13 +869,11 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 							turnErr.NotSent = true
 						}
 						if !firstResponse && !responseActive && len(turnErr.Abandoned) > 0 {
-							// No running turn owns the loss: the correlated errors report it.
 							turnErr.Idle = true
 						}
 						known := terminalBusinessRejection && !responseActive && len(pending) == 0 && len(unacknowledgedSteers) == 0 && len(acceptedSteers) == 0 && len(pendingCreates) == 0 && len(consumedPayload) == 0
 						metadataMu.Unlock()
 						if known {
-							// Already forwarded; EOF only ends the finished operation. Drop the loss marker.
 							connectionErr = &codexDuplexConnectionError{cause: errors.Unwrap(errRead)}
 						} else {
 							if sess != nil {
@@ -1133,10 +1114,8 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					currentSessionReceipt.Observe(payload)
 				}
 				if endedID == "" && !responseActive {
-					// An id-less failure that ended the running response.
 					endedID = responseID
 				}
-				// A steer is complete once the response that consumed it has ended.
 				for id, accepted := range acceptedSteers {
 					if endedID != "" && accepted.successorID == endedID {
 						removeAcceptedSteer(id)

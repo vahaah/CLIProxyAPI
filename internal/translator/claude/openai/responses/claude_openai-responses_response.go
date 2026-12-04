@@ -429,10 +429,6 @@ func (e responsesRequestEcho) applyDoc(doc *ojson.Doc, prefix string) {
 	}
 }
 
-// applyFunctionCallNamespaceFieldsDoc resolves a function call's (name,
-// namespace) from the winners and tool names built once for this stream,
-// matching splitResponsesQualifiedFunctionCallFromRequest without
-// re-parsing the request on every tool call.
 func (st *claudeToResponsesState) applyFunctionCallNamespaceFieldsDoc(doc *ojson.Doc, qualifiedName string, itemPath string) {
 	qualifiedName = strings.TrimSpace(qualifiedName)
 	name, namespace := qualifiedName, ""

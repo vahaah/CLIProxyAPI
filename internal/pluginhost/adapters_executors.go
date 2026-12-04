@@ -972,11 +972,6 @@ func (h *Host) hasResponseTranslator() bool {
 	return false
 }
 
-// hasResponseTranslationHooks reports whether any active plugin can rewrite a
-// streaming response through the translator registry hooks (before/after
-// normalizers or a response translator). When none exists, a same-format
-// stream without a registered native translator is forwarded unchanged instead
-// of entering TranslateStream only to fall back to the original payload.
 func (h *Host) hasResponseTranslationHooks() bool {
 	if h == nil {
 		return false
@@ -1030,22 +1025,6 @@ func (a *executorAdapter) translateExecutorResponse(ctx context.Context, prepare
 }
 
 func (a *executorAdapter) translateExecutorStreamChunks(ctx context.Context, prepared preparedExecutorCall, in <-chan pluginapi.ExecutorStreamChunk) <-chan pluginapi.ExecutorStreamChunk {
-	// Same-format streams still go through stream translation when a registered
-	// same-format translator exists: it normalizes SSE framing (for example
-	// stripping the "data:" prefix and dropping "[DONE]" for chat-completions),
-	// matching what the built-in executors produce. Returning the channel
-	// unchanged for those formats let framed plugin chunks reach handlers that
-	// add their own "data:" prefix, emitting a doubled "data: data:" prefix.
-	// That case first passes through an SSE deframer so input may be split or
-	// coalesced at arbitrary byte boundaries; see deframeExecutorSSEChunks.
-	//
-	// Other same-format streams must not enter TranslateStream unconditionally:
-	// its plugin hooks (response before/after normalizers and, without a native
-	// translator, the plugin response translator) run even when no native
-	// translator exists, so the payload would no longer be forwarded verbatim.
-	// When no such hook capability is installed, those streams keep the
-	// previous untouched behavior; when one is installed, or for every
-	// cross-format stream, translation runs as before.
 	if prepared.requestedFormat == "" {
 		return in
 	}
@@ -1053,8 +1032,6 @@ func (a *executorAdapter) translateExecutorStreamChunks(ctx context.Context, pre
 		return nil
 	}
 	sameFormat := prepared.outputFormat == prepared.requestedFormat
-	// Responses always enters translation so its usage-details normalization
-	// in translateExecutorStreamPayload keeps running for same-format streams.
 	if sameFormat && prepared.requestedFormat != sdktranslator.FormatOpenAIResponse && !sdktranslator.HasStreamResponseTransformer(prepared.outputFormat, prepared.requestedFormat) && !a.host.hasResponseTranslationHooks() {
 		return in
 	}

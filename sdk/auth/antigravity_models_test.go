@@ -233,17 +233,14 @@ func TestPersistedAntigravityCapabilityHintsRoundTrip(t *testing.T) {
 		t.Errorf("expected malformed timestamps to parse as zero time, got %+v", malformedParsed)
 	}
 
-	// Mismatched project
 	if _, okMismatch := ParsePersistedAntigravityCapabilityHints(metadata, "other-project", expectedEndpoint); okMismatch {
 		t.Error("expected mismatch for different project")
 	}
 
-	// Mismatched endpoint
 	if _, okMismatch := ParsePersistedAntigravityCapabilityHints(metadata, project, "https://other.com"); okMismatch {
 		t.Error("expected mismatch for different endpoint")
 	}
 
-	// Nil ModelIDs (unknown catalog) must not serialize as authoritative empty catalog
 	if gotNil := BuildPersistedAntigravityCapabilityHints(project, expectedEndpoint, AntigravityModelCapabilityHints{}); gotNil != nil {
 		t.Errorf("expected nil persisted hints for unknown catalog, got %v", gotNil)
 	}

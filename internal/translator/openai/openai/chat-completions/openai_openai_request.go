@@ -22,8 +22,6 @@ func ConvertOpenAIRequestToOpenAI(modelName string, inputRawJSON []byte, _ bool)
 		return inputRawJSON, nil
 	}
 
-	// Update the "model" field in the JSON payload with the provided modelName
-	// The ojson.SetBytes function returns a new byte slice with the updated JSON.
 	updatedJSON, err := ojson.SetBytes(inputRawJSON, "model", modelName)
 	if err != nil {
 		// If there's an error, return the original JSON or handle the error appropriately.

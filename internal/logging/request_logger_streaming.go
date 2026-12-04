@@ -76,7 +76,6 @@ type FileStreamingLogWriter struct {
 	// apiWebsocketTimeline stores the upstream websocket event timeline.
 	apiWebsocketTimeline []byte
 
-	// apiResponseErrors stores upstream API response error entries.
 	apiResponseErrors []*interfaces.ErrorMessage
 
 	// apiResponseTimestamp captures when the API response was received.

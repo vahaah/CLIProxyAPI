@@ -1673,6 +1673,7 @@ func (e *AntigravityExecutor) convertStreamChunksToNonStream(chunks [][]byte) []
 		responseID                string
 		role                      string
 		usageRaw                  string
+		fallbackUsageRaw          string
 		groundingMetadataRaw      string
 		groundingMetadataNonEmpty bool
 		citationMetadata          antigravityCitationMetadataAccumulator
@@ -1900,8 +1901,8 @@ func (e *AntigravityExecutor) convertStreamChunksToNonStream(chunks [][]byte) []
 			usageRaw = frameUsage.Raw
 		case frameSnakeUsage.IsObject():
 			usageRaw = frameSnakeUsage.Raw
-		case usageRaw == "" && frameFallbackUsage.IsObject():
-			usageRaw = frameFallbackUsage.Raw
+		case frameFallbackUsage.IsObject():
+			fallbackUsageRaw = frameFallbackUsage.Raw
 		}
 
 		if partsResult.IsArray() {
@@ -2047,6 +2048,9 @@ func (e *AntigravityExecutor) convertStreamChunksToNonStream(chunks [][]byte) []
 	}
 	if responseID != "" {
 		_ = templateDoc.Set("responseId", responseID)
+	}
+	if usageRaw == "" {
+		usageRaw = fallbackUsageRaw
 	}
 	if usageRaw != "" {
 		_ = templateDoc.SetRawBytes("usageMetadata", []byte(usageRaw))

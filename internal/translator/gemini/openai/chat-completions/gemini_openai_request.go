@@ -674,8 +674,6 @@ func openAIInputAudioMimeType(audioFormat string) string {
 	}
 }
 
-// applyOpenAIResponseFormatToGeminiDoc maps OpenAI Chat Completions structured output settings to Gemini.
-// Response schemas pass through unchanged because the tool schema cleaner removes supported response fields.
 func applyOpenAIResponseFormatToGeminiDoc(outDoc *ojson.Doc, rawJSON []byte) {
 	responseFormat := ojson.GetBytesNoCopy(rawJSON, "response_format")
 	if !responseFormat.Exists() {

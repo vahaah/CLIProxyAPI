@@ -1349,7 +1349,6 @@ func (m *Manager) pickHomeDispatchSelection(ctx context.Context, model string, o
 			nodeKind = "fork"
 		}
 		if nodeKind = strings.TrimSpace(nodeKind); nodeKind != "" {
-			// Keep the caller headers unchanged when adding Home-only lineage metadata.
 			dispatchHeaders = dispatchHeaders.Clone()
 			if dispatchHeaders == nil {
 				dispatchHeaders = make(http.Header)

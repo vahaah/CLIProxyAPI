@@ -9,8 +9,6 @@ import (
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
-// These tests share the process-wide pool and must not run in parallel.
-
 func boolPtr(v bool) *bool { return &v }
 
 func intPtr(v int) *int { return &v }
@@ -43,7 +41,6 @@ func TestProxyPoolRequiresCredentialOptIn(t *testing.T) {
 	if first == second {
 		t.Fatal("credential without the block must not be pooled")
 	}
-	// A nil config still honours the credential block: pooling no longer needs a config.
 	if tr := pooledProxyTransport("direct", nil, optedIn); tr == nil || tr != pooled {
 		t.Fatal("nil config must still honour the credential block")
 	}
@@ -109,26 +106,19 @@ func TestProxyPoolCredentialOptInWithoutProxyURL(t *testing.T) {
 	if pooledProxyTransport("", cfg, auth) != pooled {
 		t.Fatal("inherited pool not reused")
 	}
-	// A credential without the block keeps the shared default transport.
 	if tr := pooledProxyTransport("", cfg, &cliproxyauth.Auth{ID: "plain"}); tr != nil {
 		t.Fatal("unopted credential must keep using http.DefaultTransport")
 	}
-	// The generic client must wire the pooled transport in.
 	client := NewProxyAwareHTTPClient(context.Background(), cfg, auth, 0)
 	if client.Transport != pooled {
 		t.Fatalf("client transport = %T, want the pooled transport", client.Transport)
 	}
-	// When proxy-url is empty, an explicitly injected context RoundTripper must keep
-	// priority over the implicit credential pool, matching NewUtlsHTTPClient.
 	injected := roundTripperFunc(func(*http.Request) (*http.Response, error) { return nil, nil })
 	ctxWithRT := context.WithValue(context.Background(), "cliproxy.roundtripper", injected)
 	injectedClient := NewProxyAwareHTTPClient(ctxWithRT, cfg, auth, 0)
 	if injectedClient.Transport == pooled {
 		t.Fatal("context RoundTripper must take priority when proxy-url is empty")
 	}
-	// Zero or negative pool bounds with an empty proxy-url must still return a
-	// transport with DisableKeepAlives=true rather than nil (which would fall back
-	// to http.DefaultTransport and keep pooling).
 	for _, raw := range []string{"0s", "-1s"} {
 		zeroIdle := poolAuth("zero-no-proxy", &cliproxyauth.ProxyConnectionPoolOverride{IdleConnTimeout: raw})
 		if got := pooledProxyTransport("", cfg, zeroIdle); got == nil || !got.DisableKeepAlives {

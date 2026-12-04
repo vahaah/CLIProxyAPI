@@ -163,8 +163,6 @@ func (h *Host) interceptRequest(ctx context.Context, req pluginapi.RequestInterc
 					}
 				}
 			}
-			// When a plugin opts into raw body patching for this phase without also requesting
-			// metadata-only request interception (omit_body), skip the legacy full-body RPC call.
 			if interceptor == nil || !requestInterceptorOmitsBody(record, beforeAuth) {
 				continue
 			}

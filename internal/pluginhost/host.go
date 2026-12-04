@@ -113,10 +113,8 @@ type Host struct {
 	maxPendingUsageRecords     int
 	snapshot                   atomic.Value
 	// loadCleanupDoneHook, set by tests, runs after a late load cleanup dropped its load token.
-	loadCleanupDoneHook func()
-	// usageDrainWaitHook, set by tests, runs when beginUsageReplacement waits for admitted usage calls to drain.
-	usageDrainWaitHook func(pluginID string)
-	// usageBackpressureWaitHook, set by tests, runs when dispatchPluginUsageRecord blocks on a full pending queue.
+	loadCleanupDoneHook       func()
+	usageDrainWaitHook        func(pluginID string)
 	usageBackpressureWaitHook func(pluginID string)
 	// schedulerReloadWaitHook, set by tests, runs when PickAuth waits for an in-progress plugin reload.
 	schedulerReloadWaitHook func(pluginID string)
