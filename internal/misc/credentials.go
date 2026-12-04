@@ -75,6 +75,15 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if perm == 0 {
 		perm = 0o600
 	}
+	if info, errLstat := os.Lstat(path); errLstat == nil && info.Mode()&os.ModeSymlink != 0 {
+		target, errResolve := filepath.EvalSymlinks(path)
+		if errResolve != nil {
+			return fmt.Errorf("failed to resolve target file: %w", errResolve)
+		}
+		path = target
+	} else if errLstat != nil && !os.IsNotExist(errLstat) {
+		return fmt.Errorf("failed to inspect target file: %w", errLstat)
+	}
 
 	dir := filepath.Dir(path)
 	if errMkdir := os.MkdirAll(dir, 0o700); errMkdir != nil {
