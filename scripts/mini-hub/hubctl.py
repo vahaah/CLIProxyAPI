@@ -72,6 +72,23 @@ CLIENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 NON_CHAT_MODEL_RE = re.compile(r"(^|[-_])(image|video|tts)([-_.]|$)", re.IGNORECASE)
 TOML_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 TOML_MCP_SECTION_RE = re.compile(r'^\[mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))\]$')
+TOML_QUOTED_STRING = r"""(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*')"""
+KIMI_TOML_TOKEN_RE = re.compile(
+    r"(?P<table>^[ \t]*\[[^\n]+\][ \t]*(?:#[^\n]*)?$)"
+    rf"|(?P<prefix>^[ \t]*(?P<key>base_url|type|default_model)[ \t]*=[ \t]*)(?P<value>{TOML_QUOTED_STRING})(?=[ \t]*(?:#|$))"
+    r"|#[^\n]*"
+    r'|"""(?:[^"\\]|\\[\s\S]|"{1,2}(?!"))*"{3,5}'
+    r"|'''(?:[^']|'{1,2}(?!'))*'{3,5}"
+    rf"|{TOML_QUOTED_STRING}",
+    re.MULTILINE,
+)
+KIMI_MODEL_TABLE_RE = re.compile(rf"\[models\.({TOML_QUOTED_STRING}|[A-Za-z0-9_-]+)\][ \t]*(?:#.*)?")
+KIMI_MANAGED_MODEL_RE = re.compile(
+    r"""[ \t\n]*provider[ \t]*=[ \t]*(?:"cliproxy"|'cliproxy')[ \t]*\n"""
+    rf"[ \t]*model[ \t]*=[ \t]*(?P<model>{TOML_QUOTED_STRING})[ \t]*"
+    r"(?:\n[ \t]*(?P<context>max_context_size[ \t]*=[ \t]*[0-9]+)[ \t]*)?[ \t\n]*"
+)
+KIMI_PREFERRED_MODELS = ("kimi-k3.1-pro", "kimi-k3", "kimi-k2.8-code", "kimi-k2.5")
 
 
 def load(name):
@@ -364,29 +381,43 @@ def update_codex_base_url(path, target_base_url):
     return changed
 
 
-def render_kimi_config(base_url, model_ids):
-    models = list(model_ids)
-    preferred = ("kimi-k3.1-pro", "kimi-k3", "kimi-k2.8-code", "kimi-k2.5")
-    default_model = next((m for m in preferred if m in models), models[0])
-    lines = [
-        "# Isolated CLIProxyAPI client; credentials come from kimi-hub.",
-        "default_model = " + json.dumps(default_model),
-        "",
+def kimi_default_model(models):
+    return next((model for model in KIMI_PREFERRED_MODELS if model in models), models[0])
+
+
+def render_kimi_provider(base_url):
+    return "\n".join([
         "[providers.cliproxy]",
         'type = "openai"',
         "base_url = " + json.dumps(base_url.rstrip("/") + "/v1"),
         'api_key_env = "KIMI_API_KEY"',
-    ]
-    for model_id in models:
-        lines.extend([
-            "",
-            f"[models.{json.dumps(model_id)}]",
-            'provider = "cliproxy"',
-            "model = " + json.dumps(model_id),
-            "max_context_size = 262144",
-        ])
-    lines.append("")
-    return "\n".join(lines)
+    ])
+
+
+def render_kimi_model(model_id):
+    return "\n".join([
+        f"[models.{json.dumps(model_id)}]",
+        'provider = "cliproxy"',
+        "model = " + json.dumps(model_id),
+        "max_context_size = 262144",
+    ])
+
+
+def render_kimi_config(base_url, model_ids):
+    preamble = "# Isolated CLIProxyAPI client; credentials come from kimi-hub.\n"
+    preamble += "default_model = " + json.dumps(kimi_default_model(model_ids))
+    return "\n\n".join([preamble, render_kimi_provider(base_url), *map(render_kimi_model, model_ids)]) + "\n"
+
+
+def kimi_toml_string(token):
+    if token.startswith('"'):
+        try:
+            return json.loads(token)
+        except json.JSONDecodeError:
+            return token
+    if token.startswith("'"):
+        return token[1:-1]
+    return token
 
 
 def merge_kimi_config(path, base_url, model_ids):
@@ -396,115 +427,62 @@ def merge_kimi_config(path, base_url, model_ids):
         write_private_text(path, render_kimi_config(base_url, model_ids))
         return True
     original = path.read_text()
-    lines = original.splitlines(keepends=True)
     target_url = base_url.rstrip("/") + "/v1"
     live_models = set(model_ids)
-    sections = []
-    current_header = None
-    current_body = []
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            sections.append((current_header, current_body))
-            current_header = line
-            current_body = []
-        else:
-            current_body.append(line)
-    sections.append((current_header, current_body))
+    headers = [match for match in KIMI_TOML_TOKEN_RE.finditer(original) if match["table"]]
+    preamble = original[:headers[0].start()] if headers else original
 
-    has_cliproxy = False
-    changed = False
+    has_provider = False
     existing_models = set()
     pruned_models = set()
-    kept_sections = []
+    kept_tables = []
 
-    for header, body in sections:
-        if header is None:
-            kept_sections.append((header, body))
-            continue
-        stripped_header = header.strip()
-        if stripped_header == "[providers.cliproxy]":
-            has_cliproxy = True
-            updated_body = []
-            for line in body:
-                stripped = line.strip()
-                ending = "\n" if line.endswith("\n") else ""
-                if re.match(r"^base_url\s*=", stripped):
-                    replacement = "base_url = " + json.dumps(target_url) + ending
-                    if line != replacement:
-                        line = replacement
-                        changed = True
-                elif re.match(r'^type\s*=\s*"openai_legacy"$', stripped):
-                    line = 'type = "openai"' + ending
-                    changed = True
-                updated_body.append(line)
-            kept_sections.append((header, updated_body))
-            continue
+    def update_provider(token):
+        if token["key"] == "base_url":
+            return token["prefix"] + json.dumps(target_url)
+        if token["key"] == "type" and kimi_toml_string(token["value"]) == "openai_legacy":
+            return token["prefix"] + '"openai"'
+        return token[0]
 
-        model_match = re.match(r'^\[models\.(?:"([^"]+)"|([A-Za-z0-9_.-]+))\]$', stripped_header)
-        if model_match:
-            model_name = model_match.group(1) or model_match.group(2)
-            is_cliproxy = any(re.match(r'^provider\s*=\s*"cliproxy"$', b.strip()) for b in body)
-            if is_cliproxy and model_name not in live_models:
-                pruned_models.add(model_name)
-                changed = True
-                continue
-            existing_models.add(model_name)
-            if is_cliproxy and not any(re.match(r"^max_context_size\s*=", line.strip()) for line in body):
-                insert_at = len(body)
-                while insert_at > 0 and not body[insert_at - 1].strip():
-                    insert_at -= 1
-                if insert_at > 0 and not body[insert_at - 1].endswith("\n"):
-                    body[insert_at - 1] += "\n"
-                body.insert(insert_at, "max_context_size = 262144\n")
-                changed = True
+    for index, table in enumerate(headers):
+        end = headers[index + 1].start() if index + 1 < len(headers) else len(original)
+        header = table[0]
+        body = original[table.end():end]
+        if header.partition("#")[0].strip() == "[providers.cliproxy]":
+            has_provider = True
+            body = KIMI_TOML_TOKEN_RE.sub(update_provider, body)
+        else:
+            model = KIMI_MODEL_TABLE_RE.fullmatch(header.strip())
+            if model:
+                model_name = kimi_toml_string(model[1])
+                managed = KIMI_MANAGED_MODEL_RE.fullmatch(body)
+                if managed and kimi_toml_string(managed["model"]) == model_name:
+                    if model_name not in live_models:
+                        pruned_models.add(model_name)
+                        continue
+                    if not managed["context"]:
+                        body = body.rstrip() + "\nmax_context_size = 262144\n\n"
+                existing_models.add(model_name)
+        kept_tables.append(header + body)
 
-        kept_sections.append((header, body))
-
-    if pruned_models and kept_sections and kept_sections[0][0] is None:
-        preferred = ("kimi-k3.1-pro", "kimi-k3", "kimi-k2.8-code", "kimi-k2.5")
-        fallback_default = next((m for m in preferred if m in live_models), model_ids[0])
-        preamble = []
-        for line in kept_sections[0][1]:
-            m = re.match(r'^default_model\s*=\s*"([^"]+)"', line.strip())
-            if m and m.group(1) in pruned_models:
-                ending = "\n" if line.endswith("\n") else ""
-                line = "default_model = " + json.dumps(fallback_default) + ending
-            preamble.append(line)
-        kept_sections[0] = (None, preamble)
-
-    output_lines = []
-    for header, body in kept_sections:
-        if header is not None:
-            output_lines.append(header)
-        output_lines.extend(body)
+    def update_default(token):
+        if token["key"] == "default_model" and kimi_toml_string(token["value"]) in pruned_models:
+            return token["prefix"] + json.dumps(kimi_default_model(model_ids))
+        return token[0]
 
     additions = []
-    if not has_cliproxy:
-        additions.append("\n".join([
-            "[providers.cliproxy]",
-            'type = "openai"',
-            "base_url = " + json.dumps(target_url),
-            'api_key_env = "KIMI_API_KEY"',
-        ]))
-    for model_id in model_ids:
-        if model_id in existing_models:
-            continue
-        additions.append("\n".join([
-            f"[models.{json.dumps(model_id)}]",
-            'provider = "cliproxy"',
-            "model = " + json.dumps(model_id),
-            "max_context_size = 262144",
-        ]))
-    if not changed and not additions:
-        return False
-    text = "".join(output_lines)
+    if not has_provider:
+        additions.append(render_kimi_provider(base_url))
+    additions.extend(render_kimi_model(model) for model in model_ids if model not in existing_models)
+    text = KIMI_TOML_TOKEN_RE.sub(update_default, preamble) + "".join(kept_tables)
     if additions:
         if text and not text.endswith("\n"):
             text += "\n"
         if text and not text.endswith("\n\n"):
             text += "\n"
         text += "\n\n".join(additions) + "\n"
+    if text == original:
+        return False
     write_private_text(path, text)
     return True
 

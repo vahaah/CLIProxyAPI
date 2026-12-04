@@ -351,6 +351,40 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertEqual(muse_cfg["model"], "muse-spark-1.3")
             self.assertEqual(muse_cfg["mcpServers"]["linear"], {"type": "streamable-http", "url": "https://mcp.linear.app/mcp"})
 
+    def test_kimi_sync_replaces_retired_default_and_preserves_model_alias(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".kimi-hub/config.toml"
+            config.parent.mkdir()
+            custom_model = (
+                '[models.work]\n'
+                'provider = "cliproxy"\n'
+                'model = "kimi-k3.1-pro"\n'
+                'display_name = """Model notes\n'
+                '[models.ghost]\n'
+                'provider = "cliproxy"\n'
+                'model = "ghost"\n'
+                '"""\n'
+            )
+            config.write_text(
+                "default_model = 'retired'\n\n"
+                "[models.retired]\n"
+                "provider = 'cliproxy'\n"
+                "model = 'retired'\n\n"
+                + custom_model
+            )
+
+            client = {"base_url": "https://mini.tailnet.ts.net:8317", "api_key": "tok-sync"}
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=home, STATE=home), \
+                    patch.object(HUBCTL, "request", return_value=SAMPLE_MODELS), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                HUBCTL.sync_clients(client)
+
+            updated = config.read_text()
+            self.assertIn(custom_model, updated)
+            self.assertNotIn("[models.retired]", updated)
+            self.assertIn('default_model = "kimi-k3.1-pro"', updated)
+
     def test_agy_mode_restores_native_account_and_preserves_other_settings(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
