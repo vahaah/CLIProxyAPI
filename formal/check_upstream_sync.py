@@ -91,6 +91,64 @@ class UpstreamSync(unittest.TestCase):
         """[control:sync-reject]"""
         self.install_existing(build_fails=True)
 
+    def test_translator_guard_admits_upstream_and_rejects_fork_edits(self):
+        """[control:sync-translator-paths]"""
+        with tempfile.TemporaryDirectory() as temporary:
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                     "-c", "commit.gpgsign=false", *args], cwd=temporary, text=True,
+                ).strip()
+
+            def commit():
+                git("add", ".")
+                git("commit", "-qm", "Update translator fixture")
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q", "-b", "fork")
+            model = Path(temporary) / "internal/translator/model.txt"
+            model.parent.mkdir(parents=True)
+            model.write_text("original model\n\n\n\noriginal options\n")
+            commit()
+
+            git("switch", "-q", "-c", "upstream")
+            model.write_text("released model\n\n\n\noriginal options\n")
+            released = commit()
+            git("switch", "-q", "fork")
+            model.write_text("original model\n\n\n\nfork options\n")
+            fork_file = model.with_name("fork.txt")
+            fork_file.write_text("existing fork file\n")
+            base = commit()
+            git("merge", "--no-edit", released)
+
+            def check():
+                return subprocess.run(
+                    ["bash", str(ROOT / ".github/scripts/check-translator-paths.sh"),
+                     base, git("rev-parse", "HEAD"), released],
+                    cwd=temporary, capture_output=True, text=True,
+                )
+
+            automatic_merge = check()
+            self.assertEqual(automatic_merge.returncode, 0, automatic_merge.stderr)
+
+            model.write_text("released model\n\n\n\noriginal options\n")
+            commit()
+            upstream_file = check()
+            self.assertEqual(upstream_file.returncode, 0, upstream_file.stderr)
+
+            model.write_text("locally edited release model\n")
+            commit()
+            fork_edit = check()
+            self.assertEqual(fork_edit.returncode, 1)
+            self.assertIn("internal/translator/model.txt", fork_edit.stderr)
+
+            model.write_text("released model\n\n\n\noriginal options\n")
+            fork_file.unlink()
+            commit()
+            fork_deletion = check()
+            self.assertEqual(fork_deletion.returncode, 1)
+            self.assertIn("internal/translator/fork.txt", fork_deletion.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

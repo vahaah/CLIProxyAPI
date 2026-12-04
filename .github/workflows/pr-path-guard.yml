@@ -20,9 +20,11 @@ jobs:
         with:
           files: |
             internal/translator/**
-      - name: Fail when restricted paths change
+      - name: Verify translator changes come from upstream
         if: steps.changed-files.outputs.any_changed == 'true'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          echo "Changes under internal/translator are not allowed in pull requests."
-          echo "You need to create an issue for our maintenance team to make the necessary changes."
-          exit 1
+          git fetch --no-tags https://github.com/router-for-me/CLIProxyAPI.git refs/heads/main
+          bash .github/scripts/check-translator-paths.sh "$PR_BASE" "$PR_HEAD" FETCH_HEAD
