@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-base=$1
 head=$2
-upstream=$(git merge-base "$head" "$3")
+base=$(git merge-base "$1" "$head")
+if git diff --quiet "$base" "$head" -- internal/translator; then
+  exit 0
+fi
+
+git fetch --no-tags "$3" refs/heads/main
+upstream=$(git merge-base "$head" FETCH_HEAD)
 fork_point=$(git merge-base "$base" "$upstream")
 merged_tree=$(git merge-tree --write-tree --no-messages -Xtheirs "$base" "$upstream")
 
@@ -17,4 +22,4 @@ git diff --name-only --no-renames -z "$merged_tree" "$head" -- internal/translat
     exit 1
   done
 
-printf 'Translator paths match the upstream merge for %s\n' "$upstream"
+printf 'Translator changes verified against upstream %s\n' "$upstream"

@@ -111,7 +111,7 @@ class UpstreamSync(unittest.TestCase):
             model.write_text("original model\n\n\n\noriginal options\n")
             commit()
 
-            git("switch", "-q", "-c", "upstream")
+            git("switch", "-q", "-c", "main")
             model.write_text("released model\n\n\n\noriginal options\n")
             released = commit()
             git("switch", "-q", "fork")
@@ -124,7 +124,7 @@ class UpstreamSync(unittest.TestCase):
             def check():
                 return subprocess.run(
                     ["bash", str(ROOT / ".github/scripts/check-translator-paths.sh"),
-                     base, git("rev-parse", "HEAD"), released],
+                     base, git("rev-parse", "HEAD"), temporary],
                     cwd=temporary, capture_output=True, text=True,
                 )
 
@@ -142,7 +142,7 @@ class UpstreamSync(unittest.TestCase):
             self.assertEqual(fork_edit.returncode, 1)
             self.assertIn("internal/translator/model.txt", fork_edit.stderr)
 
-            model.write_text("released model\n\n\n\noriginal options\n")
+            git("switch", "-q", "-c", "deletion-only", base)
             fork_file.unlink()
             commit()
             fork_deletion = check()
