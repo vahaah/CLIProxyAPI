@@ -26,6 +26,7 @@ import (
 
 const (
 	initialFailureGeminiModel = "initial-failure-gemini-model"
+	goGenAIClientHeader       = "google-genai-sdk/1.57.0 gl-go/go1.26.0"
 )
 
 type initialFailureGeminiStreamExecutor struct{}
@@ -166,6 +167,7 @@ func TestGeminiStreamGenerateContentSendKeepAliveBeforeFTWritesSSEErrorOnFailure
 
 	request := httptest.NewRequest(http.MethodPost, "/v1beta/models/"+model+":streamGenerateContent", strings.NewReader("{\"contents\":[{\"parts\":[{\"text\":\"hi\"}]}]}"))
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Goog-Api-Client", goGenAIClientHeader)
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
 
@@ -239,7 +241,7 @@ func parseGoGenAIStream(t *testing.T, body []byte) ([][]byte, []goGenAIAPIError)
 	return payloads, apiErrors
 }
 
-func TestGeminiStreamGenerateContentPostCommitErrorEmitsGoGenAIAPIError(t *testing.T) {
+func TestGeminiStreamGenerateContentPostCommitErrorFraming(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	thoughtChunk := []byte(`{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"reasoning"}]}}]}`)
@@ -247,12 +249,19 @@ func TestGeminiStreamGenerateContentPostCommitErrorEmitsGoGenAIAPIError(t *testi
 	tests := []struct {
 		name        string
 		query       string
+		standardSSE bool
 		streamErr   error
 		wantCode    int
 		wantStatus  string
 		wantMessage string
 		wantDetails int
 	}{
+		{
+			name:        "standard_SSE_error_event",
+			query:       "?alt=sse",
+			standardSSE: true,
+			streamErr:   testStatusError{code: http.StatusBadGateway, msg: "backend failure"},
+		},
 		{
 			name:        "plain_text_502_after_thought_chunk",
 			query:       "?alt=sse",
@@ -322,6 +331,9 @@ func TestGeminiStreamGenerateContentPostCommitErrorEmitsGoGenAIAPIError(t *testi
 				strings.NewReader(`{"contents":[{"parts":[{"text":"hi"}]}]}`),
 			)
 			req.Header.Set("Content-Type", "application/json")
+			if !tc.standardSSE {
+				req.Header.Set("X-Goog-Api-Client", goGenAIClientHeader)
+			}
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, req)
 
@@ -329,6 +341,13 @@ func TestGeminiStreamGenerateContentPostCommitErrorEmitsGoGenAIAPIError(t *testi
 				t.Fatalf("status = %d, want 200; body=%q", rec.Code, rec.Body.String())
 			}
 			body := rec.Body.Bytes()
+			if tc.standardSSE {
+				want := fmt.Sprintf("data: %s\n\nevent: error\ndata: {\"error\":{\"code\":502,\"message\":\"backend failure\",\"status\":\"UNAVAILABLE\"}}\n\n", thoughtChunk)
+				if string(body) != want {
+					t.Fatalf("SSE stream = %q, want %q", body, want)
+				}
+				return
+			}
 			if bytes.Contains(body, []byte("event: error")) {
 				t.Fatalf("unexpected SSE event: error frame in body: %q", string(body))
 			}
@@ -414,6 +433,7 @@ func TestGeminiStreamGenerateContentPostThoughtMalformedFunctionCallThroughAntig
 		strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"run tool"}]}]}`),
 	)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Goog-Api-Client", goGenAIClientHeader)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
