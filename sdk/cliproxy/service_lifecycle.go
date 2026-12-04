@@ -258,6 +258,16 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		ctx = context.Background()
 	}
 
+	var shutdownErr error
+	s.shutdownHTTPOnce.Do(func() {
+		if s.server != nil {
+			if errStop := s.server.Stop(ctx); errStop != nil {
+				log.Errorf("error stopping API server: %v", errStop)
+				shutdownErr = errStop
+			}
+		}
+	})
+
 	var refreshErr error
 	if s.coreManager != nil {
 		s.shutdownRefreshWaiters.Add(1)
@@ -266,22 +276,15 @@ func (s *Service) Shutdown(ctx context.Context) error {
 			log.Errorf("failed to stop auth auto-refresh: %v", errStopRefresh)
 			refreshErr = errStopRefresh
 			if s.shutdownRefreshWaiters.Add(-1) > 0 || !s.shutdownCleanupStarted.CompareAndSwap(false, true) {
-				return refreshErr
+				return errors.Join(shutdownErr, refreshErr)
 			}
 		} else {
 			s.shutdownRefreshWaiters.Add(-1)
 		}
 	}
 
-	var shutdownErr error
 	s.shutdownOnce.Do(func() {
 		s.shutdownCleanupStarted.Store(true)
-		if s.server != nil {
-			if errStop := s.server.Stop(ctx); errStop != nil {
-				log.Errorf("error stopping API server: %v", errStop)
-				shutdownErr = errStop
-			}
-		}
 
 		s.homeMu.Lock()
 		runCancel := s.runCancel

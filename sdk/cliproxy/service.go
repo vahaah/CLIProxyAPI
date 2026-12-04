@@ -125,8 +125,8 @@ type Service struct {
 	// installed on request handlers. Nil means the internal pluginHost is used.
 	pluginInterceptorHost handlers.PluginInterceptorHost
 
-	// shutdownOnce ensures shutdown teardown runs only once.
-	shutdownOnce sync.Once
+	shutdownHTTPOnce sync.Once
+	shutdownOnce     sync.Once
 
 	// shutdownRefreshWaiters counts concurrent Shutdown calls waiting for auto-refresh saves.
 	shutdownRefreshWaiters atomic.Int32
