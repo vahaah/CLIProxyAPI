@@ -38,10 +38,36 @@ func newModelAliasesPatchTestHandler(t *testing.T) (*Handler, *coreauth.Manager,
 func patchModelAliasesFields(h *Handler, fields string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
+	c.Set(ConfigV8ContextKey, true)
 	c.Request = httptest.NewRequest(http.MethodPatch, "/v8/management/credentials/fields", strings.NewReader(`{"name":"credential.json",`+fields+`}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 	h.PatchAuthFileFields(c)
 	return rec
+}
+
+func TestLegacyPatchAuthFileFieldsKeepsGenericModelAliasMetadata(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h, manager, record := newModelAliasesPatchTestHandler(t)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/auth-files/fields",
+		strings.NewReader("{\"name\":\"credential.json\",\"model_aliases.local\":\"custom-value\"}"))
+	c.Request.Header.Set("Content-Type", "application/json")
+	h.PatchAuthFileFields(c)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	got, ok := manager.GetByID(record.ID)
+	if !ok {
+		t.Fatal("updated credential missing")
+	}
+	want := map[string]any{"local": "custom-value"}
+	if !reflect.DeepEqual(got.Metadata["model_aliases"], want) {
+		t.Fatalf("model_aliases metadata = %#v, want %#v", got.Metadata["model_aliases"], want)
+	}
+	if got.Attributes["model_aliases"] != record.Attributes["model_aliases"] {
+		t.Fatalf("model_aliases attribute = %q, want %q", got.Attributes["model_aliases"], record.Attributes["model_aliases"])
+	}
 }
 
 func TestPatchAuthFileFieldsModelAliasesRuntime(t *testing.T) {
