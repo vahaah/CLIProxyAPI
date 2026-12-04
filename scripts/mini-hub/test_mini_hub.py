@@ -28,6 +28,7 @@ SAMPLE_MODELS = {
     "data": [
         {"id": "claude-opus-5-5", "owned_by": "anthropic"},
         {"id": "gemini-2.5-pro", "owned_by": "vertex"},
+        {"id": "gemini-retired", "owned_by": "antigravity"},
         {"id": "gemini-3.1-flash-image", "owned_by": "vertex"},
         {"id": "gpt-6.1-sol", "owned_by": "openai"},
         {"id": "gpt-image-2.5", "owned_by": "openai"},
@@ -305,6 +306,7 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertIn("gemini-2.5-pro", opencode["provider"]["cliproxy-gemini"]["models"])
             self.assertEqual(opencode["provider"]["cliproxy-gemini"]["name"], "Mini hub (Gemini / Vertex)")
             self.assertNotIn("gemini-3.1-flash-image", opencode["provider"]["cliproxy-gemini"]["models"])
+            self.assertNotIn("gemini-retired", opencode["provider"]["cliproxy-gemini"]["models"])
             self.assertNotIn("cliproxy-antigravity", opencode["provider"])
             self.assertIn("gpt-6.1-sol", opencode["provider"]["cliproxy-codex"]["models"])
             self.assertNotIn("gpt-image-2.5", opencode["provider"]["cliproxy-codex"]["models"])
@@ -339,6 +341,7 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertIn('[models."custom-kimi"]', kimi_toml)
             self.assertIn('display_name = """Custom\n\n\nKimi"""', kimi_toml)
             self.assertNotIn('[models."gemini-4-neon-xhigh"]', kimi_toml)
+            self.assertNotIn('[models."gemini-retired"]', kimi_toml)
             self.assertIn('type = "openai"', kimi_toml)
             self.assertNotIn('type = "openai_legacy"', kimi_toml)
             self.assertIn('base_url = "https://mini.tailnet.ts.net:8317/v1"', kimi_toml)

@@ -820,7 +820,10 @@ def sync_mcp_servers(servers):
 
 def sync_clients(client):
     models_resp = request("/v1/models", client["api_key"], client["base_url"])
-    models_data = models_resp.get("data", [])
+    models_data = [
+        entry for entry in models_resp.get("data", [])
+        if (entry.get("owned_by") or "").strip().lower() != "antigravity"
+    ]
     base = client["base_url"].rstrip("/")
 
     # OpenCode: refresh all cliproxy-* providers while preserving custom non-hub providers.
