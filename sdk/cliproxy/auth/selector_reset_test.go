@@ -277,6 +277,16 @@ func TestSoonestResetExecutePrefersCodexWebsocketAccounts(t *testing.T) {
 			t.Fatalf("routed auths = %v, want %v", got, want)
 		}
 	})
+	t.Run("mixed pool keeps every provider", func(t *testing.T) {
+		ctx := cliproxyexecutor.WithDownstreamWebsocket(t.Context())
+		got := executeResetRoute(t, ctx, &SoonestResetSelector{}, "reset-route-mixed-websocket", []resetRouteAccount{
+			{id: "mixed-websocket-a-codex-late-ws", provider: "codex", delay: 4 * 24 * time.Hour, websockets: true},
+			{id: "mixed-websocket-b-claude-soon", provider: "claude", delay: 24 * time.Hour},
+		}, 2)
+		if want := []string{"mixed-websocket-b-claude-soon", "mixed-websocket-b-claude-soon"}; !slices.Equal(got, want) {
+			t.Fatalf("routed auths = %v, want %v", got, want)
+		}
+	})
 }
 
 func TestSoonestResetConcurrent(t *testing.T) {
