@@ -131,18 +131,22 @@ func TestSoonestResetPreservesSessionsWhenQuotaOrderChanges(t *testing.T) {
 	pick("b")
 }
 
+type resetRouteLog struct {
+	mu      sync.Mutex
+	authIDs []string
+}
+
 type resetRouteExecutor struct {
 	provider string
-	mu       sync.Mutex
-	authIDs  []string
+	log      *resetRouteLog
 }
 
 func (e *resetRouteExecutor) Identifier() string { return e.provider }
 
 func (e *resetRouteExecutor) Execute(_ context.Context, auth *Auth, _ cliproxyexecutor.Request, _ cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.authIDs = append(e.authIDs, auth.ID)
+	e.log.mu.Lock()
+	defer e.log.mu.Unlock()
+	e.log.authIDs = append(e.log.authIDs, auth.ID)
 	return cliproxyexecutor.Response{Payload: []byte(`{}`)}, nil
 }
 
@@ -163,51 +167,59 @@ func (e *resetRouteExecutor) HttpRequest(context.Context, *Auth, *http.Request) 
 }
 
 func resetRouteSignals(provider string, now time.Time, delay time.Duration) map[string]string {
-	if provider == "codex" {
+	switch provider {
+	case "codex":
 		return map[string]string{
 			"X-Codex-Primary-Window-Minutes":      "10080",
 			"X-Codex-Primary-Reset-After-Seconds": strconv.FormatInt(int64(delay/time.Second), 10),
 		}
+	case "claude":
+		return map[string]string{"Anthropic-Ratelimit-Unified-7d-Reset": strconv.FormatInt(now.Add(delay).Unix(), 10)}
+	default:
+		return nil
 	}
-	return map[string]string{"Anthropic-Ratelimit-Unified-7d-Reset": strconv.FormatInt(now.Add(delay).Unix(), 10)}
 }
 
 type resetRouteAccount struct {
-	id         string
-	delay      time.Duration
-	websockets bool
+	id, provider string
+	delay        time.Duration
+	websockets   bool
 }
 
-func executeResetRoute(t *testing.T, ctx context.Context, selector Selector, provider, model string, accounts []resetRouteAccount, requests int) []string {
+func executeResetRoute(t *testing.T, ctx context.Context, selector Selector, model string, accounts []resetRouteAccount, requests int) []string {
 	t.Helper()
 	manager := NewManager(nil, selector, nil)
-	executor := &resetRouteExecutor{provider: provider}
-	manager.RegisterExecutor(executor)
+	log := &resetRouteLog{}
+	var providers []string
 	now := time.Now()
 	reg := registry.GetGlobalRegistry()
 	for _, account := range accounts {
+		if !slices.Contains(providers, account.provider) {
+			providers = append(providers, account.provider)
+			manager.RegisterExecutor(&resetRouteExecutor{provider: account.provider, log: log})
+		}
 		registerCapabilityTestAuth(t, manager, &Auth{
 			ID:       account.id,
-			Provider: provider,
+			Provider: account.provider,
 			Attributes: map[string]string{
 				AttributeAuthKind: AuthKindAPIKey,
 				AttributeAPIKey:   account.id,
 				"websockets":      strconv.FormatBool(account.websockets),
 			},
-			Quota: QuotaState{ObservedAt: now, Signals: resetRouteSignals(provider, now, account.delay)},
+			Quota: QuotaState{ObservedAt: now, Signals: resetRouteSignals(account.provider, now, account.delay)},
 		})
-		reg.RegisterClient(account.id, provider, []*registry.ModelInfo{{ID: model}})
+		reg.RegisterClient(account.id, account.provider, []*registry.ModelInfo{{ID: model}})
 		t.Cleanup(func() { reg.UnregisterClient(account.id) })
 		manager.RefreshSchedulerEntry(account.id)
 	}
 	for range requests {
-		if _, errExecute := manager.Execute(ctx, []string{provider}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{}); errExecute != nil {
+		if _, errExecute := manager.Execute(ctx, providers, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{}); errExecute != nil {
 			t.Fatalf("Execute() error = %v", errExecute)
 		}
 	}
-	executor.mu.Lock()
-	defer executor.mu.Unlock()
-	return append([]string(nil), executor.authIDs...)
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	return append([]string(nil), log.authIDs...)
 }
 
 func TestSoonestResetExecuteRoutesNewRequestsToEarliestReset(t *testing.T) {
@@ -228,10 +240,10 @@ func TestSoonestResetExecuteRoutesNewRequestsToEarliestReset(t *testing.T) {
 				selector = sticky
 			}
 			soonID := tc.key + "-soon"
-			got := executeResetRoute(t, t.Context(), selector, tc.provider, "reset-route-"+tc.key, []resetRouteAccount{
-				{id: tc.key + "-late", delay: 4 * 24 * time.Hour},
-				{id: soonID, delay: 24 * time.Hour},
-				{id: tc.key + "-middle", delay: 2 * 24 * time.Hour},
+			got := executeResetRoute(t, t.Context(), selector, "reset-route-"+tc.key, []resetRouteAccount{
+				{id: tc.key + "-late", provider: tc.provider, delay: 4 * 24 * time.Hour},
+				{id: soonID, provider: tc.provider, delay: 24 * time.Hour},
+				{id: tc.key + "-middle", provider: tc.provider, delay: 2 * 24 * time.Hour},
 			}, 3)
 			if want := []string{soonID, soonID, soonID}; !slices.Equal(got, want) {
 				t.Fatalf("routed auths = %v, want %v", got, want)
@@ -240,12 +252,25 @@ func TestSoonestResetExecuteRoutesNewRequestsToEarliestReset(t *testing.T) {
 	}
 }
 
+func TestSoonestResetExecuteReadsEachCredentialProviderInMixedPool(t *testing.T) {
+	t.Run("claude resets with a gemini cold sample [control:reset-route-mixed-pool]", func(t *testing.T) {
+		got := executeResetRoute(t, t.Context(), &SoonestResetSelector{}, "reset-route-mixed-pool", []resetRouteAccount{
+			{id: "mixed-pool-claude-late", provider: "claude", delay: 4 * 24 * time.Hour},
+			{id: "mixed-pool-claude-soon", provider: "claude", delay: 24 * time.Hour},
+			{id: "mixed-pool-gemini", provider: "gemini"},
+		}, 3)
+		if want := []string{"mixed-pool-gemini", "mixed-pool-claude-soon", "mixed-pool-claude-soon"}; !slices.Equal(got, want) {
+			t.Fatalf("routed auths = %v, want %v", got, want)
+		}
+	})
+}
+
 func TestSoonestResetExecutePrefersCodexWebsocketAccounts(t *testing.T) {
 	t.Run("websocket account wins [control:reset-route-websocket]", func(t *testing.T) {
 		ctx := cliproxyexecutor.WithDownstreamWebsocket(t.Context())
-		got := executeResetRoute(t, ctx, &SoonestResetSelector{}, "codex", "reset-route-codex-websocket", []resetRouteAccount{
-			{id: "codex-websocket-soon-http", delay: 24 * time.Hour},
-			{id: "codex-websocket-late-ws", delay: 4 * 24 * time.Hour, websockets: true},
+		got := executeResetRoute(t, ctx, &SoonestResetSelector{}, "reset-route-codex-websocket", []resetRouteAccount{
+			{id: "codex-websocket-soon-http", provider: "codex", delay: 24 * time.Hour},
+			{id: "codex-websocket-late-ws", provider: "codex", delay: 4 * 24 * time.Hour, websockets: true},
 		}, 2)
 		if want := []string{"codex-websocket-late-ws", "codex-websocket-late-ws"}; !slices.Equal(got, want) {
 			t.Fatalf("routed auths = %v, want %v", got, want)
