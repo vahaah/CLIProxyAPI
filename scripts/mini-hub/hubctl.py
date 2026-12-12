@@ -29,7 +29,6 @@ LOCAL_URL = "http://127.0.0.1:8317"
 LOGIN_PROVIDERS = {
     "claude": "--claude-login",
     "codex": "--codex-device-login",
-    "antigravity": "--antigravity-login",
     "kimi": "--kimi-login",
     "kimi-ai": "--kimi-ai-login",
     "xai": "--xai-login",
@@ -42,7 +41,6 @@ WRAPPER_NAMES = (
     "codex-hub",
     "grok-hub",
     "gemini-hub",
-    "agy-hub",
     "kimi-hub",
     "opencode-hub",
     "muse-hub",
@@ -74,6 +72,23 @@ CLIENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 NON_CHAT_MODEL_RE = re.compile(r"(^|[-_])(image|video|tts)([-_.]|$)", re.IGNORECASE)
 TOML_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 TOML_MCP_SECTION_RE = re.compile(r'^\[mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))\]$')
+TOML_QUOTED_STRING = r"""(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*')"""
+KIMI_TOML_TOKEN_RE = re.compile(
+    r"(?P<table>^[ \t]*\[[^\n]+\][ \t]*(?:#[^\n]*)?$)"
+    rf"|(?P<prefix>^[ \t]*(?P<key>base_url|type|default_model)[ \t]*=[ \t]*)(?P<value>{TOML_QUOTED_STRING})(?=[ \t]*(?:#|$))"
+    r"|#[^\n]*"
+    r'|"""(?:[^"\\]|\\[\s\S]|"{1,2}(?!"))*"{3,5}'
+    r"|'''(?:[^']|'{1,2}(?!'))*'{3,5}"
+    rf"|{TOML_QUOTED_STRING}",
+    re.MULTILINE,
+)
+KIMI_MODEL_TABLE_RE = re.compile(rf"\[models\.({TOML_QUOTED_STRING}|[A-Za-z0-9_-]+)\][ \t]*(?:#.*)?")
+KIMI_MANAGED_MODEL_RE = re.compile(
+    r"""[ \t\n]*provider[ \t]*=[ \t]*(?:"cliproxy"|'cliproxy')[ \t]*\n"""
+    rf"[ \t]*model[ \t]*=[ \t]*(?P<model>{TOML_QUOTED_STRING})[ \t]*"
+    r"(?:\n[ \t]*(?P<context>max_context_size[ \t]*=[ \t]*[0-9]+)[ \t]*)?[ \t\n]*"
+)
+KIMI_PREFERRED_MODELS = ("kimi-k3.1-pro", "kimi-k3", "kimi-k2.8-code", "kimi-k2.5")
 
 
 def load(name):
@@ -241,12 +256,6 @@ def build_client_env(name, client, base_env=None):
         environment["GEMINI_API_KEY"] = api_key
         environment.pop("GOOGLE_API_KEY", None)
         environment.pop("GOOGLE_GENAI_USE_VERTEXAI", None)
-    elif name == "agy":
-        environment["GOOGLE_GEMINI_BASE_URL"] = base
-        environment["GEMINI_API_KEY"] = api_key
-        environment.pop("GOOGLE_API_KEY", None)
-        environment.pop("GOOGLE_GENAI_USE_VERTEXAI", None)
-        environment.pop("AGY_ADC_AUTH", None)
     elif name == "kimi":
         kimi_home = USER_DIR / ".kimi-hub"
         kimi_home.mkdir(mode=0o700, exist_ok=True)
@@ -292,13 +301,6 @@ def build_muse_args(client, arguments):
 
 def launch_client(name, arguments):
     client = load("client.json")
-    if name == "agy":
-        settings = load_json_object(agy_settings_path())
-        if settings.get("modelProvider") != "gemini":
-            raise SystemExit(
-                "Antigravity CLI is not in hub mode yet. Run `hubctl agy-mode hub` first "
-                "(or `hubctl agy-mode account` later to restore Google sign-in)."
-            )
     executable = resolve_executable(name)
     environment = build_client_env(name, client)
     if name == "muse":
@@ -312,9 +314,7 @@ def classify_opencode_provider(model_id, owned_by):
     if owner == "anthropic" or lower.startswith("claude-"):
         return ("cliproxy-claude", "@ai-sdk/anthropic", "Mini hub (Claude)", "/v1")
     if owner in ("google", "vertex") or lower.startswith("gemini-"):
-        return ("cliproxy-gemini", "@ai-sdk/google", "Mini hub (Antigravity / Gemini)", "/v1beta")
-    if owner == "antigravity":
-        return ("cliproxy-antigravity", "@ai-sdk/openai-compatible", "Mini hub (Antigravity)", "/v1")
+        return ("cliproxy-gemini", "@ai-sdk/google", "Mini hub (Gemini / Vertex)", "/v1beta")
     if owner == "openai" or lower.startswith(("gpt-", "o1", "o3", "o4", "codex-")):
         return ("cliproxy-codex", "@ai-sdk/openai", "Mini hub (Codex)", "/v1")
     if owner == "xai" or lower.startswith("grok-"):
@@ -381,29 +381,43 @@ def update_codex_base_url(path, target_base_url):
     return changed
 
 
-def render_kimi_config(base_url, model_ids):
-    models = list(model_ids)
-    preferred = ("kimi-k3.1-pro", "kimi-k3", "kimi-k2.8-code", "kimi-k2.5")
-    default_model = next((m for m in preferred if m in models), models[0])
-    lines = [
-        "# Isolated CLIProxyAPI client; credentials come from kimi-hub.",
-        "default_model = " + json.dumps(default_model),
-        "",
+def kimi_default_model(models):
+    return next((model for model in KIMI_PREFERRED_MODELS if model in models), models[0])
+
+
+def render_kimi_provider(base_url):
+    return "\n".join([
         "[providers.cliproxy]",
         'type = "openai"',
         "base_url = " + json.dumps(base_url.rstrip("/") + "/v1"),
         'api_key_env = "KIMI_API_KEY"',
-    ]
-    for model_id in models:
-        lines.extend([
-            "",
-            f"[models.{json.dumps(model_id)}]",
-            'provider = "cliproxy"',
-            "model = " + json.dumps(model_id),
-            "max_context_size = 262144",
-        ])
-    lines.append("")
-    return "\n".join(lines)
+    ])
+
+
+def render_kimi_model(model_id):
+    return "\n".join([
+        f"[models.{json.dumps(model_id)}]",
+        'provider = "cliproxy"',
+        "model = " + json.dumps(model_id),
+        "max_context_size = 262144",
+    ])
+
+
+def render_kimi_config(base_url, model_ids):
+    preamble = "# Isolated CLIProxyAPI client; credentials come from kimi-hub.\n"
+    preamble += "default_model = " + json.dumps(kimi_default_model(model_ids))
+    return "\n\n".join([preamble, render_kimi_provider(base_url), *map(render_kimi_model, model_ids)]) + "\n"
+
+
+def kimi_toml_string(token):
+    if token.startswith('"'):
+        try:
+            return json.loads(token)
+        except json.JSONDecodeError:
+            return token
+    if token.startswith("'"):
+        return token[1:-1]
+    return token
 
 
 def merge_kimi_config(path, base_url, model_ids):
@@ -413,84 +427,62 @@ def merge_kimi_config(path, base_url, model_ids):
         write_private_text(path, render_kimi_config(base_url, model_ids))
         return True
     original = path.read_text()
-    lines = original.splitlines(keepends=True)
     target_url = base_url.rstrip("/") + "/v1"
-    in_cliproxy = False
-    has_cliproxy = False
-    changed = False
+    live_models = set(model_ids)
+    headers = [match for match in KIMI_TOML_TOKEN_RE.finditer(original) if match["table"]]
+    preamble = original[:headers[0].start()] if headers else original
+
+    has_provider = False
     existing_models = set()
-    output_lines = []
-    current_model_is_cliproxy = False
-    current_model_has_ctx = False
+    pruned_models = set()
+    kept_tables = []
 
-    def flush_model_ctx():
-        nonlocal changed, current_model_is_cliproxy, current_model_has_ctx
-        if current_model_is_cliproxy and not current_model_has_ctx:
-            insert_at = len(output_lines)
-            while insert_at > 0 and not output_lines[insert_at - 1].strip():
-                insert_at -= 1
-            if insert_at > 0 and not output_lines[insert_at - 1].endswith("\n"):
-                output_lines[insert_at - 1] += "\n"
-            output_lines.insert(insert_at, "max_context_size = 262144\n")
-            changed = True
-        current_model_is_cliproxy = False
-        current_model_has_ctx = False
+    def update_provider(token):
+        if token["key"] == "base_url":
+            return token["prefix"] + json.dumps(target_url)
+        if token["key"] == "type" and kimi_toml_string(token["value"]) == "openai_legacy":
+            return token["prefix"] + '"openai"'
+        return token[0]
 
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            flush_model_ctx()
-            in_cliproxy = stripped == "[providers.cliproxy]"
-            if in_cliproxy:
-                has_cliproxy = True
-            model_match = re.match(r'^\[models\.(?:"([^"]+)"|([A-Za-z0-9_.-]+))\]$', stripped)
-            if model_match:
-                existing_models.add(model_match.group(1) or model_match.group(2))
-            output_lines.append(line)
-            continue
-        if in_cliproxy and re.match(r"^base_url\s*=", stripped):
-            ending = "\n" if line.endswith("\n") else ""
-            replacement = "base_url = " + json.dumps(target_url) + ending
-            if line != replacement:
-                line = replacement
-                changed = True
-        elif in_cliproxy and re.match(r'^type\s*=\s*"openai_legacy"$', stripped):
-            ending = "\n" if line.endswith("\n") else ""
-            line = 'type = "openai"' + ending
-            changed = True
-        elif re.match(r'^provider\s*=\s*"cliproxy"$', stripped):
-            current_model_is_cliproxy = True
-        elif re.match(r"^max_context_size\s*=", stripped):
-            current_model_has_ctx = True
-        output_lines.append(line)
-    flush_model_ctx()
+    for index, table in enumerate(headers):
+        end = headers[index + 1].start() if index + 1 < len(headers) else len(original)
+        header = table[0]
+        body = original[table.end():end]
+        if header.partition("#")[0].strip() == "[providers.cliproxy]":
+            has_provider = True
+            body = KIMI_TOML_TOKEN_RE.sub(update_provider, body)
+        else:
+            model = KIMI_MODEL_TABLE_RE.fullmatch(header.strip())
+            if model:
+                model_name = kimi_toml_string(model[1])
+                managed = KIMI_MANAGED_MODEL_RE.fullmatch(body)
+                if managed and kimi_toml_string(managed["model"]) == model_name:
+                    if model_name not in live_models:
+                        pruned_models.add(model_name)
+                        continue
+                    if not managed["context"]:
+                        body = body.rstrip() + "\nmax_context_size = 262144\n\n"
+                existing_models.add(model_name)
+        kept_tables.append(header + body)
+
+    def update_default(token):
+        if token["key"] == "default_model" and kimi_toml_string(token["value"]) in pruned_models:
+            return token["prefix"] + json.dumps(kimi_default_model(model_ids))
+        return token[0]
 
     additions = []
-    if not has_cliproxy:
-        additions.append("\n".join([
-            "[providers.cliproxy]",
-            'type = "openai"',
-            "base_url = " + json.dumps(target_url),
-            'api_key_env = "KIMI_API_KEY"',
-        ]))
-    for model_id in model_ids:
-        if model_id in existing_models:
-            continue
-        additions.append("\n".join([
-            f"[models.{json.dumps(model_id)}]",
-            'provider = "cliproxy"',
-            "model = " + json.dumps(model_id),
-            "max_context_size = 262144",
-        ]))
-    if not changed and not additions:
-        return False
-    text = "".join(output_lines)
+    if not has_provider:
+        additions.append(render_kimi_provider(base_url))
+    additions.extend(render_kimi_model(model) for model in model_ids if model not in existing_models)
+    text = KIMI_TOML_TOKEN_RE.sub(update_default, preamble) + "".join(kept_tables)
     if additions:
         if text and not text.endswith("\n"):
             text += "\n"
-        if text:
+        if text and not text.endswith("\n\n"):
             text += "\n"
         text += "\n\n".join(additions) + "\n"
+    if text == original:
+        return False
     write_private_text(path, text)
     return True
 
@@ -828,7 +820,10 @@ def sync_mcp_servers(servers):
 
 def sync_clients(client):
     models_resp = request("/v1/models", client["api_key"], client["base_url"])
-    models_data = models_resp.get("data", [])
+    models_data = [
+        entry for entry in models_resp.get("data", [])
+        if (entry.get("owned_by") or "").strip().lower() != "antigravity"
+    ]
     base = client["base_url"].rstrip("/")
 
     # OpenCode: refresh all cliproxy-* providers while preserving custom non-hub providers.
@@ -863,6 +858,12 @@ def sync_clients(client):
     # Codex: keep base_url in sync with client.json without touching user sections.
     codex_updated = update_codex_base_url(USER_DIR / ".codex-hub/config.toml", base + "/v1")
 
+    grok_cache = USER_DIR / ".grok-hub/models_cache.json"
+    grok_cache_cleared = False
+    if grok_cache.exists():
+        grok_cache.unlink()
+        grok_cache_cleared = True
+
     # Sync default MCP servers non-destructively across all client CLIs (including Antigravity).
     mcp_servers = load_mcp_servers()
     mcp_counts = sync_mcp_servers(mcp_servers)
@@ -873,6 +874,8 @@ def sync_clients(client):
         print(f"Synced Kimi ({len(kimi_models)} models): {USER_DIR / '.kimi-hub/config.toml'}")
     if codex_updated:
         print(f"Updated Codex base_url: {USER_DIR / '.codex-hub/config.toml'}")
+    if grok_cache_cleared:
+        print(f"Cleared Grok model cache: {grok_cache}")
     if mcp_servers:
         added_summary = ", ".join(f"{name}=+{count}" for name, count in sorted(mcp_counts.items()) if count)
         if added_summary:
@@ -889,20 +892,7 @@ def set_agy_mode(mode):
         print(f"Antigravity CLI mode: {current}")
         print(f"Settings: {path}")
         return
-    if mode == "hub":
-        settings["modelProvider"] = "gemini"
-        write_private(path, settings)
-        mcp_servers = load_mcp_servers()
-        if mcp_servers:
-            merge_json_mcp_servers(
-                USER_DIR / ".gemini/config/mcp_config.json",
-                mcp_servers,
-                "mcpServers",
-                format_agy_mcp_entry,
-            )
-        print(f"Antigravity CLI set to hub mode (`modelProvider=gemini`): {path}")
-        print("Launch with `agy-hub` (note: plain `agy` requires GEMINI_API_KEY while hub mode is active).")
-    elif mode == "account":
+    if mode == "account":
         if "modelProvider" in settings:
             settings.pop("modelProvider", None)
             write_private(path, settings)
@@ -1010,8 +1000,8 @@ def main():
     for command in ("status", "serve", "restart", "start", "stop", "copy-api-key", "copy-management-key", "enable-websockets", "sync-clients", "clients", "mcp"):
         sub.add_parser(command)
 
-    agy_cmd = sub.add_parser("agy-mode", help="switch Antigravity CLI between Mini hub mode and Google sign-in")
-    agy_cmd.add_argument("mode", nargs="?", choices=("status", "hub", "account"), default="status")
+    agy_cmd = sub.add_parser("agy-mode", help="inspect or restore Antigravity CLI native Google sign-in")
+    agy_cmd.add_argument("mode", nargs="?", choices=("status", "account"), default="status")
 
     models_cmd = sub.add_parser("models")
     models_cmd.add_argument("--provider", help="filter models by owner or ID prefix (e.g. claude, codex, gemini, grok, kimi, meta)")
@@ -1057,8 +1047,7 @@ def main():
                 "claude": ("anthropic", "claude-"),
                 "codex": ("openai", "gpt-", "codex-"),
                 "openai": ("openai", "gpt-", "codex-"),
-                "gemini": ("antigravity", "google", "vertex", "gemini-"),
-                "antigravity": ("antigravity", "gemini-"),
+                "gemini": ("google", "vertex", "gemini-"),
                 "xai": ("xai", "grok-"),
                 "grok": ("xai", "grok-"),
                 "kimi": ("moonshot", "kimi", "kimi-ai", "kimi-"),

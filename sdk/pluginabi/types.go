@@ -15,7 +15,37 @@ const (
 	// Plugins that still need per-chunk history chunks should keep schema_version < 5.
 	// Plugins that still require HTML entity escaping on JSON response strings
 	// should keep schema_version < 6.
-	SchemaVersion uint32 = 10
+	// Version 7 lets request interceptors opt out of receiving the request body
+	// per phase via request_interceptor_omit_body_before/after capabilities and
+	// lets frontend auth providers opt out via frontend_auth_provider_omit_body /
+	// frontend_auth_omit_body; the host then omits the request body instead of
+	// reading, cloning, and Base64-encoding the full payload. Plugins that declare
+	// the flags on schema_version < 7 (or do not declare them) still receive it.
+	// Version 8 lets request interceptors opt into raw request body delivery and
+	// localized byte-range patching per phase via request_interceptor_patch_body_before/after
+	// (or request_body_patcher_before/after) capabilities and the
+	// request.patch_body_before / request.patch_body_after methods; the host passes
+	// raw request body bytes directly across the C ABI without JSON/Base64 wrapping
+	// and splices validated byte-range edits in a single pass.
+	// Version 9 lets ModelRegistrar.RegisterModels and ModelProvider.StaticModels
+	// publish model catalogs for multiple providers in one response via Registrations.
+	// Version 10 lets a plugin expose multiple OAuth/auth provider identifiers and
+	// per-entry display metadata via auth.identifier (identifiers/entries) or
+	// Capabilities.AuthProviders / MultiAuthProvider / AuthProviderEntries.
+	// Version 11 lets scheduler plugins opt into push cancellation via
+	// scheduler.pick.cancel (capabilities.scheduler_pick_cancel), attaches
+	// host_callback_id to scheduler.pick requests, and exposes host.context.done
+	// and host.context.wait host callbacks for observing request cancellation.
+	// Version 12 adds plugin compaction takeover via capabilities.compaction_provider
+	// and compaction.compact / compaction.seal / compaction.expand, and includes
+	// Alt on model.route requests.
+	// Version 13 lets response interceptors opt out of receiving OriginalRequest and
+	// RequestBody via response_interceptor_omit_request_bodies and lets stream chunk
+	// interceptors opt out on StreamChunkHeaderInitIndex via
+	// stream_chunk_omit_request_bodies_on_header_init; RequestID, Kind, headers, and
+	// metadata remain populated. Plugins that declare the flags on schema_version < 13
+	// (or do not declare them) still receive the request bodies.
+	SchemaVersion uint32 = 13
 	// SchemaVersionStreamChunkOmitRequestBody is the first schema version that omits
 	// request bodies on payload stream-chunk interceptor calls.
 	SchemaVersionStreamChunkOmitRequestBody uint32 = 3
@@ -43,6 +73,19 @@ const (
 	// SchemaVersionMultiAuthProviders is the first schema version where a plugin
 	// may register multiple auth provider identifiers.
 	SchemaVersionMultiAuthProviders uint32 = 10
+	// SchemaVersionSchedulerPickCancel is the first schema version where a scheduler
+	// plugin may opt into scheduler.pick.cancel push notifications.
+	SchemaVersionSchedulerPickCancel uint32 = 11
+	// SchemaVersionCompaction is the first schema version that supports plugin
+	// compaction summary takeover, sealing, and replay expansion.
+	SchemaVersionCompaction uint32 = 12
+	// SchemaVersionResponseInterceptorOmitRequestBodies is the first schema version where
+	// response interceptors may opt out of receiving OriginalRequest and RequestBody.
+	SchemaVersionResponseInterceptorOmitRequestBodies uint32 = 13
+	// SchemaVersionStreamChunkHeaderInitOmitRequestBodies is the first schema version where
+	// stream chunk interceptors may opt out of receiving OriginalRequest and RequestBody
+	// on StreamChunkHeaderInitIndex calls.
+	SchemaVersionStreamChunkHeaderInitOmitRequestBodies uint32 = 13
 )
 
 const (
@@ -66,6 +109,8 @@ const (
 
 	// MethodSchedulerPick asks a scheduler plugin to select an auth candidate.
 	MethodSchedulerPick = "scheduler.pick"
+	// MethodSchedulerPickCancel notifies a scheduler plugin that an in-flight scheduler.pick request was canceled.
+	MethodSchedulerPickCancel = "scheduler.pick.cancel"
 	// MethodSchedulerContinuity asks a scheduler plugin whether a request should proceed, wait, or disable continuity.
 	MethodSchedulerContinuity = "scheduler.continuity"
 	// MethodModelRoute asks a router plugin to select a plugin executor for a matching request.
@@ -92,6 +137,13 @@ const (
 	MethodResponseInterceptStreamChunk = "response.intercept_stream_chunk"
 
 	MethodWebSocketResponseEvent = "websocket.response_event"
+
+	// MethodCompactionCompact asks a compaction plugin to take over local compaction summary generation.
+	MethodCompactionCompact = "compaction.compact"
+	// MethodCompactionSeal asks a compaction plugin to seal summary text into an opaque capsule.
+	MethodCompactionSeal = "compaction.seal"
+	// MethodCompactionExpand asks a compaction plugin to recognize and expand a custom compaction item on replay.
+	MethodCompactionExpand = "compaction.expand"
 
 	MethodThinkingIdentifier = "thinking.identifier"
 	MethodThinkingApply      = "thinking.apply"
@@ -128,6 +180,8 @@ const (
 	MethodHostAuthSave           = "host.auth.save"
 	MethodHostAuthModels         = "host.auth.models"
 	MethodHostAffinityLookup     = "host.affinity.lookup"
+	MethodHostContextDone        = "host.context.done"
+	MethodHostContextWait        = "host.context.wait"
 
 	MethodHostRoutingResetCooldown = "host.routing.reset_cooldown"
 )

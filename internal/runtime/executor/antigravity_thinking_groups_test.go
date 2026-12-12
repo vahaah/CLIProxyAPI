@@ -129,6 +129,7 @@ func TestAntigravityThinkingGroupsProtocols(t *testing.T) {
 		{"Claude ultra suffix wins on stream", "claude-demo-ultra-xhigh(low)", claudeInput, antigravityStreamPath, sdktranslator.FormatClaude, "claude-demo-ultra-low", "M30", "LOW", 90000},
 		{"OpenAI snake-case generation", "gemini-demo-ultra-low", `{"generation_config":{"thinking_config":{"thinking_level":"xhigh"}},"messages":[{"role":"user","content":"hi"}]}`, antigravityGeneratePath, sdktranslator.FormatOpenAI, "gemini-demo-ultra-xhigh", "M11", "XHIGH", 80000},
 		{"OpenAI nested snake level overrides effort", "gemini-demo-ultra-xhigh", `{"reasoning_effort":"xhigh","generation_config":{"thinking_config":{"thinking_level":"low"}},"messages":[{"role":"user","content":"hi"}]}`, antigravityGeneratePath, sdktranslator.FormatOpenAI, "gemini-demo-ultra-low", "M10", "LOW", 70000},
+		{"OpenAI extra_body google thinking_config", "gemini-demo-ultra-low", `{"extra_body":{"google":{"thinking_config":{"include_thoughts":true,"thinking_level":"xhigh"}}},"messages":[{"role":"user","content":"hi"}]}`, antigravityGeneratePath, sdktranslator.FormatOpenAI, "gemini-demo-ultra-xhigh", "M11", "XHIGH", 80000},
 		{"Interactions reasoning overrides generation", "gemini-demo-ultra-low", `{"reasoning":{"effort":"xhigh"},"generation_config":{"thinking_level":"low"},"input":"hi"}`, antigravityGeneratePath, sdktranslator.FormatInteractions, "gemini-demo-ultra-xhigh", "M11", "XHIGH", 80000},
 		{"Interactions compatibility spelling", "gemini-demo-ultra-low", `{"reasoning":{"thinking_level":"xhigh"},"input":"hi"}`, antigravityGeneratePath, sdktranslator.FormatInteractions, "gemini-demo-ultra-xhigh", "M11", "XHIGH", 80000},
 		{"Responses original input on stream", "gemini-demo-ultra-low", `{"reasoning":{"effort":"xhigh"},"input":"hi"}`, antigravityStreamPath, sdktranslator.FormatOpenAIResponse, "gemini-demo-ultra-xhigh", "M11", "XHIGH", 80000},
@@ -149,6 +150,29 @@ func TestAntigravityThinkingGroupsProtocols(t *testing.T) {
 				t.Errorf("legacy Claude thinking budget changed: %s", got.Raw)
 			}
 		})
+	}
+}
+
+func TestAntigravityThinkingGroupsCountTokensPreservesSmallerMaxOutputTokens(t *testing.T) {
+	client := newFakeAntigravityKVClient()
+	useFakeAntigravityKVClient(t, client, true, nil)
+	auth := newIssue7865TestAuth("thinking-groups-count-tokens-cap")
+	scope := strings.Repeat("d", 64)
+	auth.Attributes = map[string]string{cliproxyauth.AntigravityModelEnumHomeScopeAttribute: scope}
+	key := "antigravity:model-enums:v1:" + kvstore.HashKeyPart(auth.ID) + ":" + scope
+	client.values[key] = []byte(`{
+		"scope":"` + scope + `",
+		"models":{"claude-demo-low":"M20"},
+		"thinkingGroups":{"claude-demo":{"low":65536}}
+	}`)
+	payload := `{"request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"max_output_tokens":32000,"thinkingConfig":{"thinkingLevel":"LOW"}}}}`
+
+	got := captureAntigravityThinkingGroupRequest(t, &config.Config{}, auth, "claude-demo-low", sdktranslator.FromString("antigravity"), payload, antigravityCountTokensPath)
+	if got.Get("request.generationConfig.max_output_tokens").Exists() {
+		t.Fatalf("max_output_tokens alias remains in final payload: %s", got.Raw)
+	}
+	if maxOutputTokens := got.Get("request.generationConfig.maxOutputTokens").Int(); maxOutputTokens != 32000 {
+		t.Fatalf("maxOutputTokens = %d, want 32000; body=%s", maxOutputTokens, got.Raw)
 	}
 }
 
@@ -268,6 +292,50 @@ func TestAntigravityThinkingGroupsHomeRetry(t *testing.T) {
 	assertAntigravityThinkingGroupRequest(t, <-bodies, "model", xhigh, "FIRST_XHIGH", "XHIGH", 70000)
 	// Legacy validation clamps the wire level to HIGH, but may not route to the high variant.
 	assertAntigravityThinkingGroupRequest(t, <-bodies, "model", low, "SECOND_LOW", "HIGH", 0)
+}
+
+func TestAntigravityThinkingGroupsPreservesSnakeCaseThinkingConfigFlags(t *testing.T) {
+	client := newFakeAntigravityKVClient()
+	useFakeAntigravityKVClient(t, client, true, nil)
+	auth := newIssue7865TestAuth("thinking-groups-snake-flags")
+	scope := strings.Repeat("e", 64)
+	auth.Attributes = map[string]string{cliproxyauth.AntigravityModelEnumHomeScopeAttribute: scope}
+	key := "antigravity:model-enums:v1:" + kvstore.HashKeyPart(auth.ID) + ":" + scope
+	client.values[key] = mustAntigravityJSON(t, map[string]any{
+		"scope":          scope,
+		"models":         map[string]string{"gemini-3.8-flash-high": "M321", "gemini-3.8-flash-low": "M320"},
+		"thinkingGroups": map[string]map[string]int{"gemini-3.8-flash": {"low": 65536, "high": 32768}},
+	})
+	const payload = `{"request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinking_config":{"thinking_level":"LOW","include_thoughts":true,"include_raw_thoughts":true,"enable_thinking":true}}}}`
+
+	for _, tc := range []struct {
+		name      string
+		path      string
+		modelPath string
+		wantModel string
+		wantEnum  string
+	}{
+		{name: "generate", path: antigravityGeneratePath, modelPath: "model", wantModel: "gemini-3.8-flash-low", wantEnum: "M320"},
+		{name: "stream", path: antigravityStreamPath, modelPath: "model", wantModel: "gemini-3.8-flash-low", wantEnum: "M320"},
+		{name: "count_tokens", path: antigravityCountTokensPath, modelPath: "request.model", wantModel: "models/gemini-3.8-flash-low", wantEnum: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := captureAntigravityThinkingGroupRequest(t, &config.Config{}, auth, "gemini-3.8-flash-high", sdktranslator.FormatAntigravity, payload, tc.path)
+			assertAntigravityThinkingGroupRequest(t, got, tc.modelPath, tc.wantModel, tc.wantEnum, "LOW", 65536)
+			if got.Get("request.generationConfig.thinking_config").Exists() {
+				t.Fatalf("expected thinking_config to be removed; body=%s", got.Raw)
+			}
+			if got.Get("request.generationConfig.thinkingConfig.includeThoughts").Type != ojson.True {
+				t.Fatalf("includeThoughts not preserved; body=%s", got.Raw)
+			}
+			if got.Get("request.generationConfig.thinkingConfig.includeRawThoughts").Type != ojson.True {
+				t.Fatalf("includeRawThoughts not preserved; body=%s", got.Raw)
+			}
+			if got.Get("request.generationConfig.thinkingConfig.enableThinking").Type != ojson.True {
+				t.Fatalf("enableThinking not preserved; body=%s", got.Raw)
+			}
+		})
+	}
 }
 
 func captureAntigravityThinkingGroupRequest(t *testing.T, cfg *config.Config, auth *cliproxyauth.Auth, model string, format sdktranslator.Format, payload, path string, requested ...string) ojson.Result {
