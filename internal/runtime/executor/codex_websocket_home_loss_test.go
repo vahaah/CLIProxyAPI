@@ -23,8 +23,6 @@ import (
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
-// completedWriteBarrierListener holds the first downstream frame carrying response.completed
-// inside net.Conn.Write, so the handler cannot move on until proceed is closed.
 type completedWriteBarrierListener struct {
 	net.Listener
 	armed   atomic.Bool
@@ -73,8 +71,6 @@ func (d *homeLossDispatcher) RPopAuthWithConstraints(ctx context.Context, model,
 	return d.RPopAuth(ctx, model, sessionID, headers, authCount)
 }
 
-// homeLossFixture runs the real handler and a Home-dispatched Codex websocket auth against an
-// upstream that serves one turn per connection and drops the connection after response.completed.
 type homeLossFixture struct {
 	dials, creates atomic.Int32
 	dispatcher     *homeLossDispatcher
@@ -122,7 +118,7 @@ func newHomeLossFixture(t *testing.T) *homeLossFixture {
 			}
 		}
 		if dial == 1 {
-			return // EOF right after response.completed
+			return
 		}
 		if ojson.GetBytes(body, "previous_response_id").Exists() {
 			t.Errorf("continuation reached upstream: %s", body)
@@ -204,8 +200,6 @@ func (f *homeLossFixture) read(t *testing.T, kind string) []byte {
 	return raw
 }
 
-// holdUntilReleased leaves the handler blocked on the response.completed write until the idle EOF
-// has released the Home selection.
 func (f *homeLossFixture) holdUntilReleased(t *testing.T) {
 	t.Helper()
 	f.send(t, `{"type":"response.create","model":"model-a","input":[{"role":"user","content":"original full context"}]}`)

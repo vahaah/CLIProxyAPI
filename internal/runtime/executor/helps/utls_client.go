@@ -339,9 +339,6 @@ func newClaudeCodeRoundTripper(proxyURL string) http.RoundTripper {
 	return newClaudeCodeRoundTripperForDialer(claudeCodeDialer(proxyURL))
 }
 
-// claudeCodeDialer resolves the dialer the Claude Code transport uses for one proxy
-// setting. It is shared by the cached transport and the per-credential pooled one so
-// both keep the same proxy semantics.
 func claudeCodeDialer(proxyURL string) proxy.Dialer {
 	var dialer proxy.Dialer = proxy.Direct
 	if proxyURL != "" {
@@ -355,11 +352,6 @@ func claudeCodeDialer(proxyURL string) proxy.Dialer {
 	return dialer
 }
 
-// pooledClaudeCodeTransport returns the credential-scoped Claude Code uTLS transport
-// when the credential opted into pooling, or nil so the caller keeps the historical
-// shared per-proxy transport. Per credential pooling matters here because this
-// transport is otherwise shared by every key that uses the same proxy, which mixes
-// distinct identities on one connection and ignores the key's pool settings.
 func pooledClaudeCodeTransport(proxyURL string, cfg *config.Config, auth *cliproxyauth.Auth) *http.Transport {
 	tr, pooled := pooledTransport(proxyPoolKindClaudeCode, proxyURL, cfg, auth, func() (*http.Transport, error) {
 		return newClaudeCodeRoundTripperForDialer(claudeCodeDialer(proxyURL)), nil
@@ -382,12 +374,6 @@ func newClaudeCodeRoundTripperForDialerAndRoots(dialer proxy.Dialer, roots *x509
 	// so resumption never crosses proxy boundaries.
 	sessionCache := tls.NewLRUClientSessionCache(claudeCodeSessionCacheCapacity)
 
-	// Default to short-lived connections (MaxIdleConnsPerHost < 0) so OAuth and
-	// unpooled API keys never park idle connections that intermediate NATs or
-	// transparent proxies may silently drop, while keeping DisableKeepAlives false
-	// so net/http does not overwrite the native Connection: keep-alive wire header.
-	// Credentials that explicitly opt into connection-pool override MaxIdleConnsPerHost
-	// and IdleConnTimeout in pooledTransport.
 	transport := &http.Transport{
 		ForceAttemptHTTP2:   false,
 		MaxIdleConnsPerHost: -1,
@@ -435,12 +421,6 @@ func newClaudeCodeRoundTripperForDialerAndRoots(dialer proxy.Dialer, roots *x509
 	return transport
 }
 
-// fallbackRoundTripper uses provider-specific TLS fingerprints for protected
-// HTTPS hosts and falls back to the standard transport for all other requests.
-//
-// Each pooled branch may be resolved lazily on first use: a single request only
-// ever takes one branch, and building both pools up front would spend two cache
-// slots per key (evicting live standard pools with unused Anthropic pools).
 type fallbackRoundTripper struct {
 	mu          sync.Mutex
 	anthropic   http.RoundTripper
@@ -524,7 +504,6 @@ func NewUtlsHTTPClient(ctx context.Context, cfg *config.Config, auth *cliproxyau
 			}
 			return standardTransport
 		}
-		// The Anthropic path has its own TLS fingerprint, so it needs its own pool kind.
 		anthropicFn = func() http.RoundTripper {
 			if transport := pooledClaudeCodeTransport(proxyURL, cfg, auth); transport != nil {
 				return transport
@@ -536,7 +515,6 @@ func NewUtlsHTTPClient(ctx context.Context, cfg *config.Config, auth *cliproxyau
 		anthropicRT = ctxRoundTripper
 		standardTransport = ctxRoundTripper
 	} else {
-		// A credential opt-in applies here too; an injected RoundTripper keeps priority.
 		fallbackFn = func() http.RoundTripper {
 			if transport := pooledProxyTransport("", cfg, auth); transport != nil {
 				return transport

@@ -55,7 +55,6 @@ func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 		hasMatchedRoute := c.FullPath() != ""
 		captureBody := hasMatchedRoute && shouldCaptureRequestBody(loggerEnabled, c.Request)
 
-		// Capture request metadata before authentication without reading the request body.
 		requestInfo, err := captureRequestInfo(c, false)
 		if err != nil {
 			c.Next()
@@ -93,8 +92,6 @@ func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 			})
 		}
 
-		// Finalize logging after request processing, even if a downstream handler panics
-		// and unwinds to an outer recovery middleware.
 		defer func() {
 			recovered := recover()
 			if recovered != nil && !isAbortHandlerPanic(recovered) {
@@ -455,8 +452,6 @@ func captureRequestInfoBody(c *gin.Context, info *RequestInfo) error {
 		return err
 	}
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
-	// The decoded body is bounded even when no max-request-body-bytes is configured:
-	// a small zstd body can expand to gigabytes.
 	maxBytes := c.GetInt64("maxRequestBodyBytes")
 	if maxBytes <= 0 || maxBytes > maxDeferredErrorRequestBodyBytes {
 		maxBytes = maxDeferredErrorRequestBodyBytes
@@ -538,7 +533,6 @@ func decodeCapturedGzipRequestBodyWithLimit(raw []byte, limit int64) ([]byte, bo
 }
 
 func decodeCapturedZstdRequestBodyWithLimit(raw []byte, limit int64) ([]byte, bool, error) {
-	// One decoder goroutine and a bounded window: a frame that declares a larger window is not decoded (the raw bytes are logged).
 	decoder, errNewReader := zstd.NewReader(bytes.NewReader(raw), zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(maxCapturedZstdWindowBytes))
 	if errNewReader != nil {
 		return nil, false, fmt.Errorf("failed to create zstd request decoder: %w", errNewReader)

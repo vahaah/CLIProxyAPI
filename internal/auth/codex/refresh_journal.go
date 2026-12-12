@@ -130,8 +130,6 @@ func (o *CodexAuth) journal(ctx context.Context) RefreshJournal {
 	return &processRefreshJournal
 }
 
-// journalRefresh returns a saved successful receipt to late callers. An incomplete
-// claim is deliberately not reclaimed, even after a crash or a storage timeout.
 func journalRefresh[T any](ctx context.Context, journal RefreshJournal, clientID, grant string, run func() (T, error), decode func(ojson.Result) (T, error)) (T, error) {
 	var zero T
 	key := refreshGrantKey(clientID, grant)
@@ -210,8 +208,6 @@ func journalRefresh[T any](ctx context.Context, journal RefreshJournal, clientID
 	if errSet != nil {
 		return zero, &RefreshOutcomeUnknownError{Stage: "receipt-encode", Cause: errSet}
 	}
-	// Use an independent acquisition context for the receipt, just as for the
-	// exchange itself. Caller cancellation must not discard a successful rotation.
 	if errComplete := journal.RefreshComplete(completeCtx, key, doc.Bytes()); errComplete != nil {
 		return zero, errors.Join(errRun, &RefreshOutcomeUnknownError{Stage: "receipt-write", Cause: errComplete})
 	}
@@ -272,8 +268,6 @@ func refreshRejectionCode(err error) string {
 	return "401 unauthorized"
 }
 
-// Direct SDK callers without a configured store still cannot replay an unresolved
-// grant in this process. Server and utility callers attach a durable journal.
 type memoryRefreshJournal struct {
 	mu       sync.Mutex
 	receipts map[string][]byte

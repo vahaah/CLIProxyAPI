@@ -111,9 +111,6 @@ func IsRequestFault(status int, err error) bool {
 	if IsDevinRequestPermissionDenied(status, err) {
 		return true
 	}
-	// Anthropic reports an exhausted API credit balance as 400 with an
-	// invalid_request_error body. Preserve credential cooldown and rotation
-	// without weakening generic 400 request-fault handling.
 	if IsCreditBalanceTooLow(status, err) {
 		return false
 	}

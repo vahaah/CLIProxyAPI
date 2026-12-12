@@ -25,7 +25,6 @@ func TestMergeResponsesWebsocketInputDropsReplayedContentTokenCount(t *testing.T
 		{"type":"message","id":"assistant-8","role":"assistant","internal_chat_message_metadata_passthrough":{"content_token_count":12},"tag":"first","tag":"second","content":[{"type":"output_text","text":"dup non-passthrough"}]},
 		{"type":"function_call","id":"fc-1","call_id":"call-1","name":"lookup","arguments":"{}","internal_chat_message_metadata_passthrough":{"turn_id":"turn-1","content_token_count":5}}
 	]`)
-	// The client-sent append item carries the field as well: client state is never rewritten.
 	raw := []byte(`{"type":"response.create","input":[{"type":"function_call_output","call_id":"call-1","id":"tool-out-1","internal_chat_message_metadata_passthrough":{"content_token_count":99}}]}`)
 
 	normalized, _, errMsg := normalizeResponsesWebsocketRequest(raw, lastRequest, lastResponseOutput)

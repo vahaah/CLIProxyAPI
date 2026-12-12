@@ -24,7 +24,7 @@ type staticEnvelopePluginClient struct {
 	raw []byte
 }
 
-func TestPluginErrorCarriesRetryAfterIntoCooldownAndHTTPHeader(t *testing.T) {
+func TestPluginErrorPreservesHintAndReportsEffectivePoolCooldown(t *testing.T) {
 	_, errDecode := decodeEnvelopeResult[rpcEmptyResponse](pluginabi.Envelope{
 		OK: false,
 		Error: &pluginabi.Error{
@@ -89,6 +89,7 @@ func TestPluginErrorCarriesRetryAfterIntoCooldownAndHTTPHeader(t *testing.T) {
 		SourceFormat:   sdktranslator.FormatOpenAI,
 		ResponseFormat: sdktranslator.FormatOpenAI,
 	})
+	after := time.Now()
 	if errExec == nil {
 		t.Fatal("authMgr.Execute returned nil error")
 	}
@@ -102,8 +103,8 @@ func TestPluginErrorCarriesRetryAfterIntoCooldownAndHTTPHeader(t *testing.T) {
 		t.Fatalf("GetByID(%q) missing", authID)
 	}
 	state := updated.ModelStates[model]
-	if state == nil || !state.NextRetryAfter.After(before.Add(9*time.Second)) {
-		t.Fatalf("model NextRetryAfter = %v, want at least %v (10s cooldown floor)", state, before.Add(10*time.Second))
+	if state == nil || state.NextRetryAfter.Before(before.Add(10*time.Second)) || state.NextRetryAfter.After(after.Add(10*time.Second)) {
+		t.Fatalf("model NextRetryAfter = %v, want between %v and %v (10s cooldown)", state, before.Add(10*time.Second), after.Add(10*time.Second))
 	}
 }
 
@@ -677,8 +678,6 @@ func TestPluginExecutor429CredentialScopedCoolsEntireCredentialAndSiblingModels(
 				t.Fatalf("sibling modelB state = %+v, want unavailable with reason=credential_quota", stateB)
 			}
 
-			// Sending requests for sibling modelB (pre-existing ModelState) and modelC (unvisited model)
-			// must NOT select the cooled credential again.
 			for _, siblingModel := range []string{modelB, modelC} {
 				_, errSibling := authMgr.Execute(context.Background(), []string{provider}, coreexecutor.Request{
 					Model:   siblingModel,

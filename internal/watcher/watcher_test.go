@@ -1972,7 +1972,6 @@ func TestReloadConfigUpdatesAuthDirWatchAndSnapshots(t *testing.T) {
 		t.Fatalf("expected cred-a.json and shared.json in initial updates, got %v", initialSeen)
 	}
 
-	// Switch auth-dir from dirA to dirB at runtime.
 	writeConfig(dirB)
 	w.ReloadConfigIfChanged()
 
@@ -2016,7 +2015,6 @@ func TestReloadConfigUpdatesAuthDirWatchAndSnapshots(t *testing.T) {
 		t.Fatalf("expected SnapshotAuthFile(credBPath) ID=cred-b.json, got %+v", fileSnapshot)
 	}
 
-	// Events for the old directory must be ignored, while events in the new directory must be processed.
 	credA2Path := filepath.Join(dirA, "cred-a2.json")
 	if errWriteA2 := os.WriteFile(credA2Path, []byte(`{"type":"codex","email":"a2@example.com"}`), 0o600); errWriteA2 != nil {
 		t.Fatalf("failed to write cred-a2.json: %v", errWriteA2)
@@ -2144,7 +2142,6 @@ func TestAddOrUpdateClientDiscardsStaleDirEventAcrossAuthDirSwitch(t *testing.T)
 		t.Fatal("timed out waiting for addOrUpdateClientLocked to reach synthesis")
 	}
 
-	// Switch auth-dir to dirB while the dirA event is paused mid-synthesis.
 	w.SetConfig(&config.Config{AuthDir: dirB})
 	w.refreshAuthState(false)
 

@@ -1418,7 +1418,6 @@ func TestConfigSynthesizer_ConnectionPoolOverride(t *testing.T) {
 	if claudeAuth.ProxyConnectionPool != nil {
 		t.Fatal("entry without a connection-pool block must stay unpooled")
 	}
-	// The override must be copied, never aliased to live config values.
 	*pool.Enabled = false
 	if !enabled {
 		t.Fatal("auth override aliases the config pointer")
@@ -1504,8 +1503,6 @@ func TestConfigSynthesizer_EmptyConnectionPoolBlockOptsIn(t *testing.T) {
 		t.Fatalf("empty block must leave enabled unset (defaults to on), got %v", *enabled)
 	}
 
-	// An OpenAI-compatible provider with no API keys still synthesizes one auth
-	// record (e.g. a local Ollama/vLLM daemon) and must inherit the group pool block.
 	keyless := &config.Config{OpenAICompatibility: []config.OpenAICompatibility{{
 		Name:           "local-ollama",
 		BaseURL:        "http://127.0.0.1:11434/v1",

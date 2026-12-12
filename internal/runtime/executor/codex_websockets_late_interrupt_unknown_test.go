@@ -86,15 +86,10 @@ func TestInterruptExecutionSessionUnknownAfterTerminalDelivery(t *testing.T) {
 	read()
 	read()
 
-	// Deliberately no clearActive here: the stream goroutine may not have
-	// run its deferred teardown yet, but the client has already seen
-	// response.completed and now sends an unknown interrupt.
 	errInterrupt := exec.InterruptExecutionSession(context.Background(), sessionID, []byte(`{"type":"response.interrupt","response_id":"unknown"}`))
 	if !errors.Is(errInterrupt, cliproxyexecutor.ErrUpstreamWebsocketInterruptRejected) {
 		t.Fatalf("unknown interrupt after completion = %v, want ErrUpstreamWebsocketInterruptRejected", errInterrupt)
 	}
-	// A transport-order barrier avoids sleeps or assumptions about whether
-	// the upstream reader has already consumed a wrongly forwarded frame.
 	if errWrite := client.WriteMessage(websocket.TextMessage, []byte("barrier")); errWrite != nil {
 		t.Fatal(errWrite)
 	}

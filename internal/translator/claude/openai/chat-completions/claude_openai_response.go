@@ -80,9 +80,6 @@ func (u *claudeUsageTokens) Merge(usage ojson.Result) {
 	}
 }
 
-// applyReasoningTokensDoc maps Claude's output_tokens_details.thinking_tokens to OpenAI's
-// completion_tokens_details.reasoning_tokens. Both are a subset of the output token count.
-// The field is left out when upstream did not report it, so clients never see a false 0.
 func (u claudeUsageTokens) applyReasoningTokensDoc(outDoc *ojson.Doc) {
 	if !u.HasThinkingTokens {
 		return

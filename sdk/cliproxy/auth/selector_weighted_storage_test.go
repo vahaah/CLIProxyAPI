@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// These snapshots keep assertions independent of the compact production layout.
 func (s *weightedPoolState) currentForTest() map[string]int64 {
 	current := make(map[string]int64, len(s.members))
 	for _, member := range s.members {
@@ -54,7 +53,6 @@ func TestWeightedPoolDigestCollisionIsolation(t *testing.T) {
 			}
 			t.Cleanup(func() { first.finish(false) })
 			matching := first.state
-			// Put the nonmatching state first to exercise a full chain lookup.
 			matching.next, unrelated.next, selector.states[key] = nil, matching, unrelated
 			_, second := selector.reserve("route", []*Auth{{ID: "a"}, {ID: "b"}}, "a")
 			if second == nil || second.state != matching || selector.stateCount != 2 {
@@ -69,7 +67,6 @@ func TestWeightedPoolDigestCollisionIsolation(t *testing.T) {
 			if matching.hasCurrentForTest() || matching.inFlight != 0 || len(matching.pendingForTest()) != 0 {
 				t.Fatal("matching pool did not balance")
 			}
-			// Capacity still counts pools, not just distinct digest buckets.
 			_, third := selector.reserve("third-route", []*Auth{{ID: "a"}}, "")
 			third.finish(true)
 			if selector.stateCount != 1 || len(selector.states) != 1 {

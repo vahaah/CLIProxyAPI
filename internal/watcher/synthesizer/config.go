@@ -21,9 +21,6 @@ func NewConfigSynthesizer() *ConfigSynthesizer {
 	return &ConfigSynthesizer{}
 }
 
-// authProxyConnectionPool converts a per-credential pool override from config into
-// the SDK representation carried on the auth record. Values are copied so the auth
-// snapshot never aliases a live config field.
 func authProxyConnectionPool(pool *config.ProxyConnectionPoolConfig) *coreauth.ProxyConnectionPoolOverride {
 	if pool == nil {
 		return nil
@@ -37,9 +34,6 @@ func authProxyConnectionPool(pool *config.ProxyConnectionPoolConfig) *coreauth.P
 		maxIdle := *pool.MaxIdleConnsPerHost
 		out.MaxIdleConnsPerHost = &maxIdle
 	}
-	// A block without fields is still the opt-in: it asks for the pool defaults. It
-	// must therefore stay non-nil, or an operator writing `connection-pool: {}` (or
-	// inheriting an empty group block) would silently get no pooling at all.
 	return out
 }
 

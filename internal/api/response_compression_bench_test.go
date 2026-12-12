@@ -15,8 +15,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 )
 
-// benchSSEEvents returns Responses-style SSE deltas whose text mixes common words and random
-// identifiers, so they compress like real model output.
 func benchSSEEvents(n int) []string {
 	r := rand.New(rand.NewSource(1))
 	words := strings.Fields("the function return error context request response model input output tool call result value index token cache stream event message content type text file path line")
@@ -104,7 +102,6 @@ func benchmarkResponseCompressionOpenStreams(b *testing.B, afterShortResponse bo
 		b.Run(encoding, func(b *testing.B) {
 			if afterShortResponse {
 				original := responseCompressorPools[encoding]
-				// Prime each encoder before it is handed to a stream, independently of pool eviction.
 				responseCompressorPools[encoding] = &sync.Pool{New: func() any {
 					compressor, ok := original.Get().(responseCompressor)
 					if !ok || compressor == nil {

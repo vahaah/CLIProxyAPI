@@ -426,14 +426,22 @@ func (h *GeminiAPIHandler) forwardGeminiStream(c *gin.Context, flusher http.Flus
 				errText = errMsg.Error.Error()
 			}
 			body := buildGeminiErrorResponseBody(status, errText)
-			if alt == "" {
-				// Emit a raw Google APIError JSON frame without "event: error" or "data:"
-				// wrapping so google.golang.org/genai's iterateResponseStream decodes it
-				// as *genai.APIError in its default branch across all SDK versions.
-				_, _ = fmt.Fprintf(c.Writer, "%s\n\n", string(body))
-			} else {
+			if alt != "" {
 				_, _ = c.Writer.Write(body)
+				return
 			}
+			var hasGenAISDK, hasGoRuntime bool
+			for _, value := range c.Request.Header.Values("X-Goog-Api-Client") {
+				for _, token := range strings.Fields(value) {
+					hasGenAISDK = hasGenAISDK || strings.HasPrefix(token, "google-genai-sdk/")
+					hasGoRuntime = hasGoRuntime || strings.HasPrefix(token, "gl-go/")
+				}
+			}
+			// The Go GenAI SDK reads bare JSON as APIError and data: as model output.
+			if !hasGenAISDK || !hasGoRuntime {
+				_, _ = c.Writer.WriteString("event: error\ndata: ")
+			}
+			_, _ = fmt.Fprintf(c.Writer, "%s\n\n", body)
 		},
 	})
 }

@@ -527,8 +527,6 @@ func TestMergeRefreshedAndExistingAuthMetadataPreservesSIWC(t *testing.T) {
 }
 
 func TestMergeExistingAuthMetadataPortalAttributionDeterministic(t *testing.T) {
-	// When target initially has neither oauth_provider nor portal, both fields from existingMap
-	// must be preserved deterministically regardless of map iteration order.
 	for i := 0; i < 20; i++ {
 		target := &Auth{
 			Provider: "zcode",
@@ -543,7 +541,6 @@ func TestMergeExistingAuthMetadataPortalAttributionDeterministic(t *testing.T) {
 		}
 	}
 
-	// When target explicitly defines a new oauth_provider, stale portal from existingMap is skipped.
 	reloginTarget := &Auth{
 		Provider: "zcode",
 		Metadata: map[string]any{"oauth_provider": "zcode-zai", "access_token": "new-tok"},

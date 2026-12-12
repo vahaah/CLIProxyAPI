@@ -1061,7 +1061,6 @@ func TestClaudeExecutorStreamCancel499RecordsLastPacketUsage(t *testing.T) {
 			}
 
 			<-deltaFlushed
-			// Drain until the message_delta chunk has been processed, then cancel before message_stop.
 			for chunk := range result.Chunks {
 				if strings.Contains(string(chunk.Payload), "message_delta") || strings.Contains(string(chunk.Payload), "partial") {
 					cancel()

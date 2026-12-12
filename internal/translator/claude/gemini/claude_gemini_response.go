@@ -582,8 +582,6 @@ func GeminiTokenCount(ctx context.Context, count int64) []byte {
 	return translatorcommon.GeminiTokenCountJSON(count)
 }
 
-// geminiCompatibleThoughtSignaturePart omits incompatible signatures rather
-// than emitting a function-call bypass sentinel in a thought part's byte field.
 func geminiCompatibleThoughtSignaturePart(rawSignature string) []byte {
 	signature := sigcompat.GeminiReplaySignatureOrBypass(rawSignature, sigcompat.SignatureBlockKindGeminiModelPart)
 	if sigcompat.IsGeminiThoughtSignatureBypass(signature) {

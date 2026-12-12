@@ -77,7 +77,6 @@ func TestAntigravityCAQSRejectsMalformedWrappers(t *testing.T) {
 	futureVersion[1] = 5
 	noChannelContainer, _ := extractClaudeBytesField(raw, 2, "container")
 	noChannelBlock, _ := extractClaudeBytesField(noChannelContainer, 1, "channel")
-	// Strip the leading channel_id field (tag 0x08, varint 18) from the channel block.
 	noChannel := protowire.AppendTag(nil, 1, protowire.BytesType)
 	noChannel = protowire.AppendBytes(noChannel, noChannelBlock[2:])
 	noChannel = append(noChannel, noChannelContainer[2+len(noChannelBlock):]...)

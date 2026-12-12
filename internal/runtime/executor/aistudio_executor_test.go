@@ -722,6 +722,15 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 					clientDone <- errReadJSON
 					return
 				}
+				for _, response := range []wsrelay.Message{
+					{ID: msg.ID, Type: wsrelay.MessageTypeStreamStart, Payload: map[string]any{"status": 200}},
+					{ID: msg.ID, Type: wsrelay.MessageTypeStreamChunk, Payload: map[string]any{"data": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"thought\":true,\"text\":\"planning\"}]}}],\"modelVersion\":\"gemini-4-argon\"}\n\n"}},
+				} {
+					if errWriteJSON := conn.WriteJSON(response); errWriteJSON != nil {
+						clientDone <- errWriteJSON
+						return
+					}
+				}
 				if mode == "http_resp" {
 					if errWriteJSON := conn.WriteJSON(wsrelay.Message{
 						ID:   msg.ID,
@@ -738,15 +747,9 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 					clientDone <- nil
 					return
 				}
-				for _, response := range []wsrelay.Message{
-					{ID: msg.ID, Type: wsrelay.MessageTypeStreamStart, Payload: map[string]any{"status": 200}},
-					{ID: msg.ID, Type: wsrelay.MessageTypeStreamChunk, Payload: map[string]any{"data": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"thought\":true,\"text\":\"planning\"}]}}],\"modelVersion\":\"gemini-4-argon\"}\n\n"}},
-					{ID: msg.ID, Type: wsrelay.MessageTypeStreamChunk, Payload: map[string]any{"data": "data: " + malformedBody + "\n\n"}},
-				} {
-					if errWriteJSON := conn.WriteJSON(response); errWriteJSON != nil {
-						clientDone <- errWriteJSON
-						return
-					}
+				if errWriteJSON := conn.WriteJSON(wsrelay.Message{ID: msg.ID, Type: wsrelay.MessageTypeStreamChunk, Payload: map[string]any{"data": "data: " + malformedBody + "\n\n"}}); errWriteJSON != nil {
+					clientDone <- errWriteJSON
+					return
 				}
 				<-canceled
 				if errWriteJSON := conn.WriteJSON(wsrelay.Message{ID: msg.ID, Type: wsrelay.MessageTypeStreamEnd}); errWriteJSON != nil {
@@ -791,14 +794,17 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 			if errStream != nil {
 				t.Fatalf("manager.ExecuteStream() error = %v", errStream)
 			}
-			var cancelOnce sync.Once
+			var sawErrorEvent, recordedBeforeDelivery bool
 			for chunk := range streamRes.Chunks {
-				if strings.Contains(string(chunk.Payload), "event: error") {
-					cancelOnce.Do(func() {
-						cancel()
-						close(canceled)
-					})
+				if !sawErrorEvent && strings.Contains(string(chunk.Payload), "event: error") {
+					sawErrorEvent = true
+					recordedBeforeDelivery = len(resultHook.results) == 1
+					cancel()
+					close(canceled)
 				}
+			}
+			if !sawErrorEvent || !recordedBeforeDelivery {
+				t.Fatalf("SSE error event = %v, failure recorded before delivery = %v, want both true", sawErrorEvent, recordedBeforeDelivery)
 			}
 			assertMalformedFunctionCallFailedUsage(t, capture.records)
 			assertMalformedFunctionCallConductorResultUncooled(t, manager, auth.ID, "gemini-4-argon", resultHook.results)

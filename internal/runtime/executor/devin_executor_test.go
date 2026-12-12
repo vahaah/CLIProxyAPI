@@ -3286,7 +3286,6 @@ func TestRegressionIssue5910_UsageStatsCacheWriteTokensInResponses(t *testing.T)
 	}
 
 	root := ojson.ParseBytes(interactionsJSON)
-	// total input = uncached 3 + cache read 50 + cache write 14361
 	if root.Get("usage.total_input_tokens").Int() != 14414 {
 		t.Errorf("usage.total_input_tokens = %d, want 14414", root.Get("usage.total_input_tokens").Int())
 	}

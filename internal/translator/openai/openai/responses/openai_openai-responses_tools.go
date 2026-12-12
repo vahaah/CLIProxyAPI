@@ -21,7 +21,7 @@ type responsesToolDeclaration struct {
 	namespace string
 	custom    bool
 	shell     bool
-	search    bool // client tool_search, bridged as a function
+	search    bool
 }
 
 // walkResponsesToolDeclarations visits the tool declarations of a Responses
@@ -102,8 +102,6 @@ func walkResponsesToolDeclarations(root ojson.Result, visit func(responsesToolDe
 			case "additional_tools":
 				scan(item.Get("tools"))
 			case util.ResponsesToolSearchOutputType:
-				// Tools loaded by a client tool search stay declared on every
-				// later request, so the model can call them.
 				if util.IsResponsesClientToolSearchItem(item) {
 					scan(item.Get("tools"))
 				}
@@ -112,8 +110,6 @@ func walkResponsesToolDeclarations(root ojson.Result, visit func(responsesToolDe
 		})
 	}
 
-	// Reserve user identities before assigning the synthetic shell and
-	// tool_search names.
 	reserved := make(map[string]bool)
 	for _, d := range declarations {
 		if !d.shell && !d.search {

@@ -39,13 +39,6 @@ type transportCacheEntry[K comparable] struct {
 	retired   atomic.Bool
 }
 
-// attachTransportRetirementGuard ensures a transport that has been evicted or
-// closed from the cache cannot rebuild an idle pool if a descheduled caller
-// performs a RoundTrip on it after eviction. In net/http, queueForIdleConn
-// clears t.closeIdle before dialConn invokes DialContext/DialTLSContext;
-// re-arming CloseIdleConnections inside the dial callback while retired is true
-// leaves the in-flight connection open for the current request and causes
-// tryPutIdleConn to close it immediately once the response finishes.
 func attachTransportRetirementGuard(transport *http.Transport, retired *atomic.Bool) {
 	if transport == nil || retired == nil {
 		return
@@ -215,8 +208,6 @@ func (c *TransportCache[K]) CloseKey(key K) bool {
 	return true
 }
 
-// detachMatching removes every cached transport whose key satisfies predicate and returns
-// the detached transports so callers can close idle connections outside outer locks.
 func (c *TransportCache[K]) detachMatching(predicate func(key K) bool) []*http.Transport {
 	if c == nil || predicate == nil {
 		return nil

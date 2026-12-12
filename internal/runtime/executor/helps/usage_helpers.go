@@ -1275,6 +1275,7 @@ func (b *StreamUsageBuffer) observeGeminiFamilyStream(line []byte, allowResponse
 	root := util.ParseGJSONBytesNoCopy(payload)
 	var (
 		node           ojson.Result
+		nestedUsage    ojson.Result
 		candidatesNode ojson.Result
 		predsNode      ojson.Result
 	)
@@ -1293,8 +1294,8 @@ func (b *StreamUsageBuffer) observeGeminiFamilyStream(line []byte, allowResponse
 				val.ForEach(func(rk, rv ojson.Result) bool {
 					switch rk.String() {
 					case "usageMetadata", "usage_metadata":
-						if !node.Exists() {
-							node = rv
+						if !nestedUsage.Exists() {
+							nestedUsage = rv
 						}
 					case "candidates":
 						if !candidatesNode.Exists() {
@@ -1307,6 +1308,9 @@ func (b *StreamUsageBuffer) observeGeminiFamilyStream(line []byte, allowResponse
 		}
 		return true
 	})
+	if nestedUsage.Exists() {
+		node = nestedUsage
+	}
 	if candidatesNode.Exists() || predsNode.Exists() {
 		var artifactDetail usage.Detail
 		applyGeminiNodesArtifactsWithCounter(&artifactDetail, candidatesNode, predsNode, &b.geminiCallCounter)

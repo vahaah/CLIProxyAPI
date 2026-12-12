@@ -57,7 +57,6 @@ func TestGitTokenStoreSaveResolvesFromRecordFileName(t *testing.T) {
 			"access_token": "token-1",
 		},
 	}
-	// Simulate the login-flow adoption rename onto the richer email file.
 	record.ID = emailFileName
 	record.FileName = emailFileName
 	record.Metadata["email"] = "user@example.com"
@@ -140,7 +139,6 @@ func TestRemoteStoresSaveResolvesFromRecordFileName(t *testing.T) {
 					"access_token": "token-1",
 				},
 			}
-			// Simulate the login-flow adoption rename onto the email file.
 			record.ID = emailFileName
 			record.FileName = emailFileName
 			record.Metadata["email"] = "user@example.com"

@@ -352,8 +352,9 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 		return
 	}
 
+	v8 := c.GetBool(ConfigV8ContextKey)
 	updatedAuth, committed, errModify := h.authManager.Modify(ctx, targetAuth.ID, targetAuth.RegistrationEpoch, func(current *coreauth.Auth) error {
-		return applyAuthFileFieldsPatch(current, req, requestRetryPatch)
+		return applyAuthFileFieldsPatch(current, req, requestRetryPatch, v8)
 	})
 	if errModify != nil {
 		var patchErr *authFileFieldPatchError
@@ -386,7 +387,7 @@ func (e *authFileFieldPatchError) Error() string {
 	return e.message
 }
 
-func applyAuthFileFieldsPatch(targetAuth *coreauth.Auth, req map[string]json.RawMessage, requestRetryPatch authFileRequestRetryPatch) error {
+func applyAuthFileFieldsPatch(targetAuth *coreauth.Auth, req map[string]json.RawMessage, requestRetryPatch authFileRequestRetryPatch, v8 bool) error {
 	coreauth.NormalizeCredentialMetadata(targetAuth.Metadata)
 
 	changed := false
@@ -418,7 +419,7 @@ func applyAuthFileFieldsPatch(targetAuth *coreauth.Auth, req map[string]json.Raw
 				}
 			}
 		}
-		if rootAuthFileField(fieldPath) == "model_aliases" {
+		if v8 && rootAuthFileField(fieldPath) == "model_aliases" {
 			if fieldPath != "model_aliases" {
 				return &authFileFieldPatchError{message: "model_aliases does not support nested fields"}
 			}
@@ -478,6 +479,11 @@ func applyAuthFileFieldsPatch(targetAuth *coreauth.Auth, req map[string]json.Raw
 	}
 	if changed {
 		syncAuthFileMetadataFields(targetAuth, touchedRoots)
+		_, touchedAliases := touchedRoots["model_aliases"]
+		_, touchedModels := touchedRoots["models"]
+		if v8 && (touchedAliases || touchedModels) {
+			syncAuthFileModelAliasesAttribute(targetAuth)
+		}
 		if _, touched := touchedRoots["excluded_models"]; touched {
 			excluded, errExcluded := synthesizer.ExtractExcludedModelsFromMetadata(targetAuth.Metadata)
 			if errExcluded != nil {
@@ -721,11 +727,6 @@ func syncAuthFileMetadataFields(auth *coreauth.Auth, touchedRoots map[string]str
 		syncAuthFilePlanTypeAttribute(auth)
 	} else if _, ok := touchedRoots["id_token"]; ok {
 		syncAuthFilePlanTypeAttribute(auth)
-	}
-	if _, ok := touchedRoots["model_aliases"]; ok {
-		syncAuthFileModelAliasesAttribute(auth)
-	} else if _, ok := touchedRoots["models"]; ok {
-		syncAuthFileModelAliasesAttribute(auth)
 	}
 }
 

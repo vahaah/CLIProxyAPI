@@ -420,8 +420,6 @@ func TestDecideSignatureCompatibility_GrokDropsBlock(t *testing.T) {
 }
 
 func TestInspectGrokEncryptedContent_AcceptsPayloadStartingWithTinkPrefixByte(t *testing.T) {
-	// Uniform xAI ciphertext starts with 0x01 about once in 256 values; that
-	// alone must not make it look like a Gemini Vertex bare-Tink signature.
 	for seed := 0; seed < 4096; seed++ {
 		buf := make([]byte, 0, 256)
 		for i := 0; len(buf) < 256; i++ {

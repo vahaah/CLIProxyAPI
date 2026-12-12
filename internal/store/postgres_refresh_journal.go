@@ -38,10 +38,6 @@ func (s *PostgresStore) RefreshClaim(ctx context.Context, key string) (bool, err
 	return count == 1, errCount
 }
 
-// Bootstrap prepares the table before refresh workers start. The lazy path also
-// supports embedded callers. A database-wide transaction lock serializes DDL
-// across instances, including differently-spelled schema/search_path aliases.
-// Only successful initialization is cached, so temporary failures can recover.
 func (s *PostgresStore) ensureRefreshSchema(ctx context.Context) error {
 	s.refreshSchemaMu.Lock()
 	defer s.refreshSchemaMu.Unlock()

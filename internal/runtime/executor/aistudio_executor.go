@@ -442,6 +442,20 @@ func (e *AIStudioExecutor) consumeStream(
 		helps.InitializeApplyPatchStream(ctx, body.toFormat, responseFormat, req.Model, helps.ApplyPatchOriginalRequest(req, opts), translatedReq, &param)
 		metadataLogged := false
 		zeroOutputGuard := helps.NewGeminiZeroOutputStreamGuard(false, responseFormat)
+		sendTranslatedChunk := func(line []byte) bool {
+			chunk := cliproxyexecutor.StreamChunk{Payload: ensureColonSpacedJSON(line)}
+			if streamErr != nil {
+				if _, okError := helps.TranslatedClaudeStreamErrorPayload(responseFormat, [][]byte{line}); okError {
+					chunk.PayloadError = streamErr
+				}
+			}
+			select {
+			case out <- chunk:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
 		failZeroOutput := func(finishReason string) bool {
 			streamErr = newGeminiZeroOutputStatusErr(helps.GeminiZeroOutputErrorMessage(responseFormat, finishReason))
 			helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
@@ -458,15 +472,12 @@ func (e *AIStudioExecutor) consumeStream(
 			if replayAccumulator != nil && replayAccumulator.terminal && !replayCommitted && antigravityStreamChunksHaveTerminalCommitEvent(lines) {
 				commitReplay()
 			}
-			for i := range lines {
-				spaced := ensureColonSpacedJSON(lines[i])
-				select {
-				case out <- cliproxyexecutor.StreamChunk{Payload: spaced}:
-					if len(spaced) > 0 {
-						zeroOutputGuard.MarkEmitted()
-					}
-				case <-ctx.Done():
+			for _, line := range lines {
+				if !sendTranslatedChunk(line) {
 					return false
+				}
+				if len(line) > 0 {
+					zeroOutputGuard.MarkEmitted()
 				}
 			}
 			return !helps.StopApplyPatchStream(ctx, param, reporter, out, statusErr{code: http.StatusBadGateway, msg: helps.ApplyPatchUpstreamErrorMessage})
@@ -553,9 +564,7 @@ func (e *AIStudioExecutor) consumeStream(
 			})
 			commitReplay()
 			for _, line := range lines {
-				select {
-				case out <- cliproxyexecutor.StreamChunk{Payload: ensureColonSpacedJSON(line)}:
-				case <-ctx.Done():
+				if !sendTranslatedChunk(line) {
 					return
 				}
 			}
@@ -678,10 +687,8 @@ func (e *AIStudioExecutor) consumeStream(
 					return newGeminiTranslatedClaudeErrorStatusErr(msg)
 				})
 				commitReplay()
-				for i := range lines {
-					select {
-					case out <- cliproxyexecutor.StreamChunk{Payload: ensureColonSpacedJSON(lines[i])}:
-					case <-ctx.Done():
+				for _, line := range lines {
+					if !sendTranslatedChunk(line) {
 						return false
 					}
 				}

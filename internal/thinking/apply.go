@@ -872,7 +872,6 @@ func extractThinkingConfigForUsage(body []byte, provider string) ThinkingConfig 
 		if config.Mode == ModeNone && hasThinkingConfig(config) {
 			return config
 		}
-		// The last effort directive, not the cached top-level placeholder, is the turn's effort.
 		if directive := extractClaudeEffortDirectiveConfig(body); hasThinkingConfig(directive) {
 			return directive
 		}

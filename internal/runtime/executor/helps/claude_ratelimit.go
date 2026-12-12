@@ -75,11 +75,6 @@ func isOverageOrFableOnlyRejection(headers http.Header, unifiedStatus, status5h,
 		return true
 	}
 
-	// When Anthropic evaluates an overage-only or 7d_oi claim, it often omits
-	// the 5h status header (and omits 5h utilization entirely when the 5h window
-	// has no usage or does not exist on the account tier). Treat an omitted 5h
-	// utilization on a rejected response, or an explicit healthy 5h utilization
-	// below 1.0, as unexhausted when 7d is allowed.
 	if shared7dAllowed && status5h == "" {
 		if isClaudeUtilizationHealthy(getHeaderCaseInsensitive(headers, "Anthropic-Ratelimit-Unified-5h-Utilization")) {
 			return true

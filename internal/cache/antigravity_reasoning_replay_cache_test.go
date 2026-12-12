@@ -511,7 +511,6 @@ func TestAntigravityReasoningReplayHomeWritesUnwrappedJSONArrayAndReadsLegacyBas
 		t.Fatalf("unwrapped Home array malformed: %s", raw)
 	}
 
-	// Verify backward-compatible decoding of legacy base64-encoded [][]byte arrays.
 	legacyRaw := []byte(`["` + base64.StdEncoding.EncodeToString(item) + `"]`)
 	client.values[antigravityReasoningReplayKVKey(model, session)] = legacyRaw
 	gotLegacy, _, foundLegacy, errLegacy := GetAntigravityReasoningReplayItemsWithSnapshotRequired(context.Background(), model, session)

@@ -351,7 +351,6 @@ func TestClaudeCloakedDateReminderPersistsAcrossRestartWithLocalBBoltKV(t *testi
 	}
 	helps.ResetClaudeDiagnosticsForTest()
 
-	// Cleanups run in LIFO order: close bbolt before TempDir removes its files.
 	dbPath := filepath.Join(t.TempDir(), "kv.db")
 	t.Cleanup(func() {
 		homekv.ClearCurrent()
@@ -398,8 +397,6 @@ func TestClaudeCloakedDateReminderPersistsAcrossRestartWithLocalBBoltKV(t *testi
 		}, nil
 	})
 
-	// Explicitly configure session-date-pin-days: 0 to verify KV mode ignores it
-	// and persists the session date pin permanently.
 	zero := 0
 	cfg := &config.Config{
 		Claude: config.ClaudeConfig{SessionDatePinDays: &zero},
@@ -439,14 +436,11 @@ func TestClaudeCloakedDateReminderPersistsAcrossRestartWithLocalBBoltKV(t *testi
 	ctx := context.WithValue(context.Background(), "cliproxy.roundtripper", http.RoundTripper(transport))
 	req := cliproxyexecutor.Request{Model: "claude-opus-5", Payload: []byte(payload)}
 
-	// 1. Send request 1 on day 1 (2026-08-01).
 	mockTime = time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
 	if _, err := exec1.Execute(ctx, authA, req, options); err != nil {
 		t.Fatalf("request 1 failed: %v", err)
 	}
 
-	// 2. Simulate a full CPA restart: close and reopen local bbolt at the same
-	// dbPath and wipe all in-memory continuity/date-pin state.
 	if errShutdown := kvstore.ShutdownLocal(); errShutdown != nil {
 		t.Fatalf("kvstore.ShutdownLocal() error = %v", errShutdown)
 	}
@@ -456,11 +450,8 @@ func TestClaudeCloakedDateReminderPersistsAcrossRestartWithLocalBBoltKV(t *testi
 	}
 	exec2 := NewClaudeExecutor(cfg)
 
-	// 3. Advance mockTime to 2026-09-15 (45 days later, well past the 7-day
-	// in-memory default and with session-date-pin-days: 0).
 	mockTime = time.Date(2026, 9, 15, 14, 30, 0, 0, time.UTC)
 
-	// 4. Send request 2 for the same session with a different credential.
 	if _, err := exec2.Execute(ctx, authB, req, options); err != nil {
 		t.Fatalf("request 2 after restart failed: %v", err)
 	}
@@ -485,9 +476,6 @@ func TestClaudeCloakedDateReminderPersistsAcrossRestartWithLocalBBoltKV(t *testi
 		t.Fatalf("session date after restart = %q, want anchored 2026-08-01", got)
 	}
 
-	// 5. Verify that a caller-supplied string-form currentDate reminder seeds the
-	// permanent KV anchor, strips the duplicate string reminder while preserving
-	// user text, and survives a restart + 45-day clock jump with session-date-pin-days: 0.
 	callerOptions := cliproxyexecutor.Options{
 		SourceFormat: sdktranslator.FormatClaude,
 		Headers:      http.Header{"X-Session-ID": []string{"bbolt-restart-caller-session-2"}},

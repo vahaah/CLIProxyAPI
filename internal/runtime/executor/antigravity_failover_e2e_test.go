@@ -104,8 +104,7 @@ func TestAntigravityManagerFailoverMultiTurnABBandABA(t *testing.T) {
 	t.Run("A_to_B_to_B_keeps_scrubbing_A_and_preserves_B_signatures", func(t *testing.T) {
 		cache.ClearAntigravityCredentialSignatures()
 		t.Cleanup(cache.ClearAntigravityCredentialSignatures)
-		var failA atomic.Bool
-		srvA, muA, bodiesA := newUpstream(t, sigA, &failA)
+		srvA, muA, bodiesA := newUpstream(t, sigA, nil)
 		srvB, muB, bodiesB := newUpstream(t, sigB, nil)
 
 		cfg := &config.Config{RequestRetry: 1}
@@ -153,7 +152,6 @@ func TestAntigravityManagerFailoverMultiTurnABBandABA(t *testing.T) {
 
 		// Turn 2: put Account A in cooldown so the selector routes Turn 2 to Account B.
 		// Account B must NOT see sigA and records sigB from its response.
-		_ = failA
 		cooldownAuthA, okGet := mgr.GetByID(authA.ID)
 		if !okGet || cooldownAuthA == nil {
 			t.Fatal("authA missing from manager")

@@ -171,8 +171,6 @@ func (d *DevinApplyPatchDiagnostics) Render(param any, reason string) string {
 	if len(calls) == 0 {
 		return logging.SafeDiagnosticForLog(b.String())
 	}
-	// Describe only the call most likely rejected: the first unrecovered one
-	// Devin flagged as invalid JSON, otherwise the latest one.
 	index := len(calls) - 1
 	for i, call := range calls {
 		if call.invalidJSON && !call.recovered {
@@ -189,7 +187,6 @@ func (d *DevinApplyPatchDiagnostics) Render(param any, reason string) string {
 	return logging.SafeDiagnosticForLog(b.String())
 }
 
-// shape classifies only the argument prefix: a JSON object, a bare patch, or other text.
 func (c *devinApplyPatchCallStats) shape() string {
 	switch {
 	case c.bytes == 0:

@@ -917,8 +917,6 @@ func TestClaudeCloakedTopLevelCacheControl_Issue7366(t *testing.T) {
 			t.Fatalf("messages.0.content.0.cache_control.scope = %q, want global: %s", got, ensured)
 		}
 
-		// When top-level cache_control remains (e.g. direct call to enforceCacheControlLimit / upgrade / normalize / strip),
-		// helpers still account for it.
 		fiveMarkers := []byte(`{
 			"cache_control":{"type":"ephemeral"},
 			"system":[

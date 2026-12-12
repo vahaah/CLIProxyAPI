@@ -324,8 +324,6 @@ func TestClaudeExecutor_ExecuteStream_DoesNotDrainOrReuseUpstreamConnectionAfter
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte(streamData))
 		w.(http.Flusher).Flush()
-		// Hold the chunked terminator back until the client either attempts a
-		// post-message_stop drain read or closes the connection.
 		select {
 		case <-release:
 		case <-r.Context().Done():

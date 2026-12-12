@@ -280,9 +280,8 @@ func TestBindCodexSIWCRejectsNonFileSources(t *testing.T) {
 func TestBindCodexSIWCTildeAndAttributeOverride(t *testing.T) {
 	m, base, path, _ := setupSIWCBinding(t, "auth.json")
 	homeDir := filepath.Dir(path)
-	// os.UserHomeDir reads HOME on Unix but %USERPROFILE% on Windows, and
-	// the runtime resolves "~" through it; pin both so the injection below
-	// lands on the same directory on every platform.
+	// os.UserHomeDir reads HOME on Unix but %USERPROFILE% on Windows; pin both so
+	// the "~" injection below lands on the same directory on every platform.
 	t.Setenv("HOME", homeDir)
 	t.Setenv("USERPROFILE", homeDir)
 	if userHomeDir, errUserHomeDir := os.UserHomeDir(); errUserHomeDir != nil || filepath.Clean(userHomeDir) != filepath.Clean(homeDir) {

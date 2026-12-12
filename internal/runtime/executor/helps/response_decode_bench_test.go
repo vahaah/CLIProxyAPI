@@ -14,7 +14,6 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// benchZstdSSE returns a zstd-encoded body of about size bytes of Responses-style SSE deltas.
 func benchZstdSSE(b *testing.B, size int) []byte {
 	b.Helper()
 	r := rand.New(rand.NewSource(1))

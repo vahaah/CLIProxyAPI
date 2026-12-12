@@ -3609,7 +3609,6 @@ func TestConvertOpenAIResponsesRequestToGemini_ParallelOutputsAcrossNotices(t *t
 							}
 						}
 						items = append(items, map[string]any{"type": "function_call_output", "call_id": fmt.Sprintf("call-%d", id), "output": output})
-						// Codex also emits role-only messages without an explicit type.
 						note := map[string]any{"role": role, "content": fmt.Sprintf("<image_resize_notice>notice-%d</image_resize_notice>", i)}
 						if i%2 == 0 {
 							note["type"] = "message"

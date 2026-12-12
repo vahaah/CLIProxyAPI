@@ -95,7 +95,6 @@ func TestConvertGeminiResponseToClaude_VertexStreamingPartialArgs(t *testing.T) 
 			t.Fatalf("block 1 partial_json = %q, want %q", got1, `{"city":"Lyon"}`)
 		}
 
-		// Interrupted stream should not emit message_stop or content_block_stop on [DONE].
 		var pTrunc any
 		truncOut := ConvertGeminiResponseToClaude(ctx, "gemini-2.5-pro", requestJSON, requestJSON, multiChunks[0], &pTrunc)
 		truncOut = append(truncOut, ConvertGeminiResponseToClaude(ctx, "gemini-2.5-pro", requestJSON, requestJSON, []byte("[DONE]"), &pTrunc)...)

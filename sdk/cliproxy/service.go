@@ -47,8 +47,6 @@ type Service struct {
 	configSequence         uint64
 	appliedRoutingState    *routingRuntimeState
 
-	// proxyPoolPublisher scopes connection-pool fencing to this service, so a reload
-	// here never retires config snapshots served by another service.
 	proxyPoolPublisher uint64
 
 	// configPath is the path to the configuration file.
@@ -88,7 +86,6 @@ type Service struct {
 	// discoveryManager manages local network mDNS / DNS-SD service advertising.
 	discoveryManager *discoveryAdvertiserManager
 
-	// kvStoreManaged tracks whether this service instance owns local KVStore lifecycle.
 	kvStoreManaged atomic.Bool
 
 	// serverErr channel for server startup/shutdown errors.
@@ -128,8 +125,8 @@ type Service struct {
 	// installed on request handlers. Nil means the internal pluginHost is used.
 	pluginInterceptorHost handlers.PluginInterceptorHost
 
-	// shutdownOnce ensures shutdown teardown runs only once.
-	shutdownOnce sync.Once
+	shutdownHTTPOnce sync.Once
+	shutdownOnce     sync.Once
 
 	// shutdownRefreshWaiters counts concurrent Shutdown calls waiting for auto-refresh saves.
 	shutdownRefreshWaiters atomic.Int32
@@ -146,6 +143,7 @@ type Service struct {
 	homeConfigStageHook          func()
 	homeConfigCommitHook         func()
 	homeConfigRuntimeHook        func()
+	homeRetryWait                func(context.Context, time.Duration) bool
 	applyPprofConfigContextFn    func(context.Context, *config.Config) bool
 	updateServerClientsContextFn func(context.Context, *config.Config) bool
 	homeSupervisor               *homeSubscriberSupervisor

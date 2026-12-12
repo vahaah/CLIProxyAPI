@@ -2141,8 +2141,6 @@ func TestManager_ExecuteCount_NotImplementedDoesNotSuspendModelOrExtendCooldown(
 		t.Fatalf("execute payload = %q, want %q", string(resp.Payload), auth.ID)
 	}
 
-	// Simulate a short inference cooldown landing while an ExecuteCount 501 is in flight,
-	// and verify ExecuteCount does not extend the 5s inference cooldown to 1m.
 	var deadlineBefore time.Time
 	executor.mu.Lock()
 	executor.onCountTokens = func(selected *Auth) {

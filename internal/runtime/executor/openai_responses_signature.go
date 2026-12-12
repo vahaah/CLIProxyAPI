@@ -275,11 +275,6 @@ func sanitizeOpenAIResponsesReasoningEncryptedContentWithOptionsDoc(ctx context.
 
 	items := inputResult.Array()
 
-	// rebuilt accumulates the edited "input" array as JSON array bytes. It
-	// stays nil while no item needs editing so the common case (nothing to
-	// sanitize) does no allocation or rebuilding. Edits are applied directly
-	// to each item's own Doc rather than re-parsing the whole body,
-	// keeping the cost proportional to the item being edited.
 	var rebuilt []byte
 	itemsWritten := 0
 	keep := func(raw string) {

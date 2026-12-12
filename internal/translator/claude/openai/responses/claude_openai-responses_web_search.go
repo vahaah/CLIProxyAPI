@@ -364,10 +364,6 @@ func claudeBlocksHaveEmptyWebSearchResult(blocks [][]byte) bool {
 	return false
 }
 
-// stripClaudeWebSearchCitationsFromParts removes web_search_result_location
-// citations from text blocks when a web_search_tool_result in the same
-// assistant turn ended up without content. Anthropic intermittently rejects
-// citations whose encrypted_index has no matching search result in the turn.
 func stripClaudeWebSearchCitationsFromParts(parts [][]byte) ([][]byte, int) {
 	droppedTotal := 0
 	for i, raw := range parts {

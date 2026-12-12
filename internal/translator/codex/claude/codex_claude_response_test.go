@@ -2088,11 +2088,8 @@ func TestExtractResponsesUsage(t *testing.T) {
 }
 
 func TestConvertCodexResponseToClaude_RestoresLongMidConversationToolAdditionName(t *testing.T) {
-	// Two >64-char MCP tools that share the same post-"__" suffix so the mid-conversation
-	// tool_addition collides with the top-level tool and receives a "_1" suffix.
 	topLongMCPTool := "mcp__alpha_very_long_server_name_for_testing__deliver_final_subagent_handback_report"
 	midLongMCPTool := "mcp__bravo_very_long_server_name_for_testing__deliver_final_subagent_handback_report"
-	// Use JSON Unicode escape \u005f in "tool\u005faddition" to cover escaped JSON tokens too.
 	originalRequest := []byte(`{
 		"model": "gpt-6.1-sol",
 		"tools": [{"name": "` + topLongMCPTool + `", "input_schema": {"type": "object"}}],
@@ -2127,7 +2124,6 @@ func TestConvertCodexResponseToClaude_RestoresLongMidConversationToolAdditionNam
 		t.Fatalf("expected distinct shortened names for colliding MCP tools, got top=%q mid=%q", topShortName, midShortName)
 	}
 
-	// 1. Streaming response restoration
 	var param any
 	addedEvent := []byte(fmt.Sprintf(`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":%q,"arguments":""}}`, midShortName))
 	chunks := ConvertCodexResponseToClaude(context.Background(), "gpt-6.1-sol", originalRequest, nil, addedEvent, &param)
@@ -2136,7 +2132,6 @@ func TestConvertCodexResponseToClaude_RestoresLongMidConversationToolAdditionNam
 		t.Fatalf("streaming response did not restore long mid-conversation tool name %q, got: %s", midLongMCPTool, joined)
 	}
 
-	// 2. Non-streaming response restoration
 	completedEvent := []byte(fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp_1","model":"gpt-6.1-sol","status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":%q,"arguments":"{}"},{"type":"function_call","id":"fc_2","call_id":"call_2","name":%q,"arguments":"{}"}],"usage":{"input_tokens":10,"output_tokens":5}}}`, topShortName, midShortName))
 	nonStreamOut := ConvertCodexResponseToClaudeNonStream(context.Background(), "gpt-6.1-sol", originalRequest, nil, completedEvent, nil)
 	if got := ojson.GetBytesNoCopy(nonStreamOut, "content.0.name").String(); got != topLongMCPTool {

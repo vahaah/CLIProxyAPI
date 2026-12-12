@@ -4710,7 +4710,6 @@ func TestManager_Issue7360_Shape2_CooldownRecordedBeforeAliasMappingMigratesToTa
 			t.Fatalf("after first Execute, calls = %v, want [%q]", calls, targetA)
 		}
 
-		// Re-applying alias configuration or reconciling must not migrate targetA's cooldown to targetC
 		manager.SetOAuthModelAlias(aliases)
 		manager.ReconcileRegistryModelStates(context.Background(), authID)
 
@@ -4810,8 +4809,6 @@ func TestManager_Issue7360_Shape2_CooldownRecordedBeforeAliasMappingMigratesToTa
 		}()
 
 		<-saveBlockedCh
-		// While the first credential's store persistence is blocked, both credentials
-		// must already have migrated their in-memory cooldowns atomically with the alias table.
 		_, errExecDuringSave := manager.Execute(context.Background(), []string{provider}, cliproxyexecutor.Request{Model: aliasModel}, cliproxyexecutor.Options{})
 		if errExecDuringSave == nil {
 			t.Fatal("expected Execute during SetOAuthModelAlias persistence to be blocked by migrated cooldowns on both credentials")

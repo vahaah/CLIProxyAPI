@@ -2114,8 +2114,6 @@ func TestAntigravityReasoningReplaySkipsSymmetricGeminiAndInteractionsButKeepsAs
 
 	t.Run("asymmetric_claude_haiku_alias_to_gemini_3_flash", func(t *testing.T) {
 		internalcache.ClearAntigravityReasoningReplayCache()
-		// Downstream client sends Claude /v1/messages with model="claude-haiku-4-5-20251001",
-		// which model-alias resolves to baseModel="gemini-3-flash" inside AntigravityExecutor.
 		req := cliproxyexecutor.Request{Model: model, Payload: payload}
 		opts := cliproxyexecutor.Options{
 			SourceFormat:   sdktranslator.FormatClaude,
@@ -2203,10 +2201,6 @@ func TestAntigravityReasoningReplaySkipsSymmetricGeminiAndInteractionsButKeepsAs
 			t.Fatalf("non-Antigravity functionResponse role = %q, want user", gotRole)
 		}
 
-		// Turn 2 simulates Vertex stripping wire-only functionCall.id/functionResponse.id
-		// after prepareGeminiTopLevelReasoningReplayPayloadDoc; the captured replayRequestPayload
-		// from prepareGeminiTopLevelReasoningReplayPayloadDoc must still keep canonical call_id
-		// context so Turn 3 matches both call_1 and call_2 signatures.
 		helps.StripVertexOpenAIResponsesToolCallIDsDoc(doc2, asymOpts.SourceFormat.String())
 		topLevelResponse2 := []byte(`{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":""},{"thoughtSignature":"EsMTCsATARFNMg/XNVix5lDpkKaHR7Xg","functionCall":{"name":"get_weather","args":{"city":"Shanghai"},"id":"call_2"}}]},"finishReason":"STOP"}]}`)
 		cacheAntigravityReasoningReplayFromResponse(context.Background(), scope2, replayReq2, topLevelResponse2)
@@ -2522,9 +2516,6 @@ func TestAntigravityReasoningReplayAccumulatorAssemblesVertexStreamingPartialArg
 }
 
 func TestNonVertexSanitizesReplayedVertexBareTinkSignature(t *testing.T) {
-	// Verify that a Vertex bare-Tink thoughtSignature replayed from shared KV is
-	// downgraded to skip_thought_signature_validator when post-replay non-Vertex
-	// sanitization runs (as in GeminiExecutor and AIStudioExecutor).
 	const vertexBareTinkSig = "AY89a18f0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	internalcache.ClearAntigravityReasoningReplayCache()
 	const model = "gemini-3.8-flash"
@@ -2587,8 +2578,6 @@ func TestCountTokensReasoningReplayPeeksWithoutReservingTombstone(t *testing.T) 
 	if err != nil || changed || len(replayReq) != 0 {
 		t.Fatalf("countTokens prepare = scope:%+v len(replayReq):%d changed:%v err:%v", scope, len(replayReq), changed, err)
 	}
-	// A subsequent real generation turn must still be able to cache best-effort
-	// without being blocked by an unclosed countTokens reservation.
 	item := []byte(`{"type":"thought_signature","contentIndex":0,"partIndex":0,"targetOccurrence":0,"thoughtSignature":"EmcKZQFpFH0THU+YNRY5uVwt/0bo2hFo1RmXsMhlX9FCg2n6GssBe5sMV37KB6OrgeKKEP9fxN261QX"}`)
 	if !internalcache.CacheAntigravityReasoningReplayItems(model, scope.sessionKey, [][]byte{item}) {
 		t.Fatal("failed to cache replay item after countTokens peek")

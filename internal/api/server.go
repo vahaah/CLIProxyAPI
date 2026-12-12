@@ -204,9 +204,6 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	engine.Use(logging.CPATraceIDMiddleware())
 	engine.Use(s.maxRequestBodyBytesMiddleware())
 
-	// Add request logging middleware before recovery and extra middleware so that
-	// any panic response written by GinLogrusRecovery or custom extraMiddleware is
-	// captured before request logging finalizes.
 	var requestLogger logging.RequestLogger
 	var toggle func(bool)
 	if !cfg.CommercialMode {

@@ -41,7 +41,6 @@ func (s *GitTokenStore) RefreshClaim(ctx context.Context, key string) (claimed b
 			claimed = true
 			return nil
 		}
-		// A conflicting or uncertain push never grants permission to send OAuth.
 		if hash, errLookup := s.refreshRemoteRef(ctx, repo, ref); errLookup == nil && !hash.IsZero() {
 			return nil
 		}
@@ -136,10 +135,6 @@ func (s *GitTokenStore) withRefreshRepository(ctx context.Context, run func(*git
 	if s == nil || strings.TrimSpace(s.remote) == "" {
 		return fmt.Errorf("git refresh journal is unavailable")
 	}
-	// Refresh can hold a credential file lock while Save holds s.mu waiting
-	// for that same file. Journal I/O must neither acquire s.mu nor touch the
-	// credential mirror. Its immutable remote records need only a temporary
-	// object database, not a checkout of the credential branch.
 	repo, errInit := git.Init(memory.NewStorage(), nil)
 	if errInit != nil {
 		return errInit
@@ -159,8 +154,6 @@ func (s *GitTokenStore) withGitRemoteFileLock(run func() error) (errResult error
 		return errParse
 	}
 	if endpoint.Scheme == "file" {
-		// Use the transport's own resolution of bare repositories, .git
-		// directories and gitfiles so aliases share the same physical lock.
 		remoteStorage, errLoad := transport.DefaultLoader.Load(endpoint)
 		if errLoad != nil {
 			return errLoad
@@ -216,7 +209,6 @@ func (s *GitTokenStore) publishRefreshRecord(ctx context.Context, repo *git.Repo
 	if errStore != nil {
 		return plumbing.ZeroHash, errStore
 	}
-	// A unique local source avoids updating a tag fetched from another claimant.
 	localRef := plumbing.ReferenceName("refs/cliproxy-refresh-pending/" + hash.String())
 	if errReference := repo.Storer.SetReference(plumbing.NewHashReference(localRef, hash)); errReference != nil {
 		return plumbing.ZeroHash, errReference
