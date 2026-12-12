@@ -2,12 +2,15 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
@@ -126,6 +129,128 @@ func TestSoonestResetPreservesSessionsWhenQuotaOrderChanges(t *testing.T) {
 	opts.Headers.Set("X-Claude-Code-Session-Id", "sticky-session")
 	auths[0].Disabled = true
 	pick("b")
+}
+
+type resetRouteExecutor struct {
+	provider string
+	mu       sync.Mutex
+	authIDs  []string
+}
+
+func (e *resetRouteExecutor) Identifier() string { return e.provider }
+
+func (e *resetRouteExecutor) Execute(_ context.Context, auth *Auth, _ cliproxyexecutor.Request, _ cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.authIDs = append(e.authIDs, auth.ID)
+	return cliproxyexecutor.Response{Payload: []byte(`{}`)}, nil
+}
+
+func (e *resetRouteExecutor) ExecuteStream(context.Context, *Auth, cliproxyexecutor.Request, cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
+	return nil, errors.New("streaming is not used by this test")
+}
+
+func (e *resetRouteExecutor) Refresh(_ context.Context, auth *Auth) (*Auth, error) {
+	return auth, nil
+}
+
+func (e *resetRouteExecutor) CountTokens(context.Context, *Auth, cliproxyexecutor.Request, cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+	return cliproxyexecutor.Response{}, nil
+}
+
+func (e *resetRouteExecutor) HttpRequest(context.Context, *Auth, *http.Request) (*http.Response, error) {
+	return nil, errors.New("raw HTTP is not used by this test")
+}
+
+func resetRouteSignals(provider string, now time.Time, delay time.Duration) map[string]string {
+	if provider == "codex" {
+		return map[string]string{
+			"X-Codex-Primary-Window-Minutes":      "10080",
+			"X-Codex-Primary-Reset-After-Seconds": strconv.FormatInt(int64(delay/time.Second), 10),
+		}
+	}
+	return map[string]string{"Anthropic-Ratelimit-Unified-7d-Reset": strconv.FormatInt(now.Add(delay).Unix(), 10)}
+}
+
+type resetRouteAccount struct {
+	id         string
+	delay      time.Duration
+	websockets bool
+}
+
+func executeResetRoute(t *testing.T, ctx context.Context, selector Selector, provider, model string, accounts []resetRouteAccount, requests int) []string {
+	t.Helper()
+	manager := NewManager(nil, selector, nil)
+	executor := &resetRouteExecutor{provider: provider}
+	manager.RegisterExecutor(executor)
+	now := time.Now()
+	reg := registry.GetGlobalRegistry()
+	for _, account := range accounts {
+		registerCapabilityTestAuth(t, manager, &Auth{
+			ID:       account.id,
+			Provider: provider,
+			Attributes: map[string]string{
+				AttributeAuthKind: AuthKindAPIKey,
+				AttributeAPIKey:   account.id,
+				"websockets":      strconv.FormatBool(account.websockets),
+			},
+			Quota: QuotaState{ObservedAt: now, Signals: resetRouteSignals(provider, now, account.delay)},
+		})
+		reg.RegisterClient(account.id, provider, []*registry.ModelInfo{{ID: model}})
+		t.Cleanup(func() { reg.UnregisterClient(account.id) })
+		manager.RefreshSchedulerEntry(account.id)
+	}
+	for range requests {
+		if _, errExecute := manager.Execute(ctx, []string{provider}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{}); errExecute != nil {
+			t.Fatalf("Execute() error = %v", errExecute)
+		}
+	}
+	executor.mu.Lock()
+	defer executor.mu.Unlock()
+	return append([]string(nil), executor.authIDs...)
+}
+
+func TestSoonestResetExecuteRoutesNewRequestsToEarliestReset(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, provider string
+		affinity            bool
+	}{
+		{"claude bare [control:reset-route-execute]", "claude-bare", "claude", false},
+		{"claude with session affinity", "claude-affinity", "claude", true},
+		{"codex bare", "codex-bare", "codex", false},
+		{"codex with session affinity", "codex-affinity", "codex", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var selector Selector = &SoonestResetSelector{}
+			if tc.affinity {
+				sticky := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{Fallback: selector, TTL: time.Hour})
+				t.Cleanup(sticky.Stop)
+				selector = sticky
+			}
+			soonID := tc.key + "-soon"
+			got := executeResetRoute(t, t.Context(), selector, tc.provider, "reset-route-"+tc.key, []resetRouteAccount{
+				{id: tc.key + "-late", delay: 4 * 24 * time.Hour},
+				{id: soonID, delay: 24 * time.Hour},
+				{id: tc.key + "-middle", delay: 2 * 24 * time.Hour},
+			}, 3)
+			if want := []string{soonID, soonID, soonID}; !slices.Equal(got, want) {
+				t.Fatalf("routed auths = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestSoonestResetExecutePrefersCodexWebsocketAccounts(t *testing.T) {
+	t.Run("websocket account wins [control:reset-route-websocket]", func(t *testing.T) {
+		ctx := cliproxyexecutor.WithDownstreamWebsocket(t.Context())
+		got := executeResetRoute(t, ctx, &SoonestResetSelector{}, "codex", "reset-route-codex-websocket", []resetRouteAccount{
+			{id: "codex-websocket-soon-http", delay: 24 * time.Hour},
+			{id: "codex-websocket-late-ws", delay: 4 * 24 * time.Hour, websockets: true},
+		}, 2)
+		if want := []string{"codex-websocket-late-ws", "codex-websocket-late-ws"}; !slices.Equal(got, want) {
+			t.Fatalf("routed auths = %v, want %v", got, want)
+		}
+	})
 }
 
 func TestSoonestResetConcurrent(t *testing.T) {
