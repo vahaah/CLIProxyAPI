@@ -33,7 +33,7 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 	if errAvailable != nil {
 		return nil, errAvailable
 	}
-	available = preferCodexWebsocketAuths(ctx, provider, available)
+	available = preferCodexWebsocketAuths(ctx, poolSchedulingProvider(available, provider), available)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sampled == nil || len(s.sampled) > 4096 {
@@ -42,9 +42,9 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 	var unknown, earliest []*Auth
 	var reset time.Time
 	for _, candidate := range available {
-		deadline := subscriptionReset(candidate.Quota, provider, now)
+		deadline := subscriptionReset(candidate.Quota, authSchedulingProvider(candidate, provider), now)
 		if deadline.IsZero() {
-			if last := s.sampled[provider+"::"+candidate.ID]; last.IsZero() || now.Sub(last) >= resetObservationMaxAge {
+			if last := s.sampled[candidate.ID]; last.IsZero() || now.Sub(last) >= resetObservationMaxAge {
 				unknown = append(unknown, candidate)
 			}
 			continue
@@ -63,9 +63,31 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 	}
 	picked, errPick := s.roundRobin.Pick(ctx, provider, model, opts, candidates)
 	if errPick == nil {
-		s.sampled[provider+"::"+picked.ID] = now
+		s.sampled[picked.ID] = now
 	}
 	return picked, errPick
+}
+
+func authSchedulingProvider(auth *Auth, fallback string) string {
+	if provider := canonicalSchedulingProvider(executorKeyFromAuth(auth)); provider != "" {
+		return provider
+	}
+	return fallback
+}
+
+func poolSchedulingProvider(auths []*Auth, fallback string) string {
+	shared := ""
+	for _, auth := range auths {
+		provider := authSchedulingProvider(auth, fallback)
+		if shared != "" && provider != shared {
+			return fallback
+		}
+		shared = provider
+	}
+	if shared == "" {
+		return fallback
+	}
+	return shared
 }
 
 func subscriptionReset(quota QuotaState, provider string, now time.Time) time.Time {
