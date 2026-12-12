@@ -32,3 +32,14 @@ It completes or loses its connection before the service closes those resources.
 
 **ExecutionResources** are the Home subscriber lifetime, execution registry, and request-owned upstream contexts.
 The service retains them through HTTP draining and closes them during final teardown.
+
+# Quota routing
+
+**SubscriptionReset** is the time at which the current subscription window of a credential resets.
+The selector reads it from fresh quota signals of Claude or Codex credentials.
+
+**CredentialProvider** is the scheduling provider of one credential, such as `claude` or `codex`.
+It selects the parser for the reset signals of that credential.
+
+**ColdSample** is a new session that goes to a credential with no fresh reset signal.
+Each such credential gets one sample in each observation window.
