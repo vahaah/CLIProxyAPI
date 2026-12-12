@@ -33,7 +33,8 @@ Pick == LET providerOf == AccountProvider
 Next == Pick
 Spec == Init /\ [][Next]_vars
 
-PickedEarliestOrColdSample == \/ picked = "none"
-                              \/ picked \in EarliestReset
-                              \/ (cold /\ picked \notin TrulyKnown)
+RoutingFollowsResets == \/ picked = "none"
+                        \/ picked \in EarliestReset
+                        \/ (cold /\ picked \notin TrulyKnown)
+                        \/ TrulyKnown = {}
 =============================================================================

@@ -25,6 +25,7 @@ Keep the scheduler, the session affinity selector and the request path unchanged
 
 The model routes requests across a pool with three Claude credentials and one credential that has no reset signal.
 A routed credential is the known credential with the earliest reset, or a `ColdSample` of a credential with no reset signal.
+A pool with no known reset falls back to round-robin. The fixed pool of the model does not reach this case.
 The model has no clock, so it does not prove that an old observation or sample expires.
 
 ### Category composition
@@ -45,8 +46,9 @@ Callers keep the same `Selector` contract.
 
 [criterion:ROUTING-1] A new request through `Manager.Execute` uses the credential with the earliest reset, for Claude and Codex, with and without session affinity.
 A Codex WebSocket request keeps its preference for WebSocket credentials.
-Run `TestSoonestResetExecuteRoutesNewRequestsToEarliestReset` and `TestSoonestResetExecutePrefersCodexWebsocketAccounts`.
-The negative control makes `Pick` read the request provider and must violate `PickedEarliestOrColdSample`.
+A pool with several providers reads the reset of each credential with its own provider.
+Run `TestSoonestResetExecuteRoutesNewRequestsToEarliestReset`, `TestSoonestResetExecuteReadsEachCredentialProviderInMixedPool` and `TestSoonestResetExecutePrefersCodexWebsocketAccounts`.
+The negative control makes `Pick` read the request provider and must violate `RoutingFollowsResets`.
 
 [Model](../../formal/QuotaRouting.tla), [configuration](../../formal/QuotaRouting.cfg), and
 [control matrix](../../formal/quota-routing-matrix.json) define the executable contract.
