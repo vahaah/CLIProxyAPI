@@ -212,8 +212,9 @@ func executeResetRoute(t *testing.T, ctx context.Context, selector Selector, mod
 		t.Cleanup(func() { reg.UnregisterClient(account.id) })
 		manager.RefreshSchedulerEntry(account.id)
 	}
-	for range requests {
-		if _, errExecute := manager.Execute(ctx, providers, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{}); errExecute != nil {
+	for request := range requests {
+		opts := cliproxyexecutor.Options{Headers: http.Header{"X-Session-Id": {model + "-session-" + strconv.Itoa(request)}}}
+		if _, errExecute := manager.Execute(ctx, providers, cliproxyexecutor.Request{Model: model}, opts); errExecute != nil {
 			t.Fatalf("Execute() error = %v", errExecute)
 		}
 	}
