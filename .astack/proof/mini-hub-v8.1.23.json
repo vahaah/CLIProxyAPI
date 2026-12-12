@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "change": "Sync Mini hub with upstream v8.1.15 and update its client helpers",
+  "change": "Sync Mini hub with upstream v8.1.23 and update its client helpers",
   "base": "f9d02c9b5602871a5f93b6c93043614a443b2feb",
   "scope": [{"path": "**", "obligation": "SYNC-1", "modelRefs": ["Build", "Reject", "Install", "Restart"]}],
   "domain": {
