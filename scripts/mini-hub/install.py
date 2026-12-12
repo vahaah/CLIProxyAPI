@@ -27,8 +27,8 @@ CONFIG = USER_DIR / ".config/cliproxyapi-mini"
 STATE = USER_DIR / ".local/share/cliproxyapi-mini"
 COMMANDS = USER_DIR / ".local/bin"
 LABEL = "com.vahaah.cliproxyapi-mini"
-PANEL_URL = "https://github.com/router-for-me/Cli-Proxy-API-Management-Center/releases/download/v1.29.5/management.html"
-PANEL_SHA256 = "d072c8de222dae4e3d4d0469d91e432e51574ee292e6e128df23f196d39da94a"
+PANEL_URL = "https://github.com/router-for-me/Cli-Proxy-API-Management-Center/releases/download/v1.29.6/management.html"
+PANEL_SHA256 = "d3fdd62f5d33c3fd78fd0d40d14661671789381e67be424bb6280f6b1cc9521f"
 CLIENT_COMMANDS = (
     "hubctl",
     "claude-hub",
