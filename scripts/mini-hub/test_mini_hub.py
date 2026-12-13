@@ -692,7 +692,11 @@ class MiniHubHelpersTest(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()):
                 INSTALLER.main()
 
-            self.assertTrue((system_daemons / (INSTALLER.LABEL + ".plist")).exists())
+            self.assertFalse((system_daemons / (INSTALLER.LABEL + ".plist")).exists())
+            staged_plist = state / (INSTALLER.LABEL + ".system-daemon.plist")
+            self.assertTrue(staged_plist.exists())
+            parsed_staged = plistlib.loads(staged_plist.read_bytes())
+            self.assertEqual(parsed_staged["WorkingDirectory"], str(state))
             self.assertTrue(proxy_agent.exists())
             self.assertTrue(ts_agent.exists())
             self.assertFalse(any("launchctl" in cmd for cmd in executed), executed)
@@ -725,8 +729,9 @@ class MiniHubHelpersTest(unittest.TestCase):
             for directory in (config, state, user_agents, system_daemons):
                 directory.mkdir(parents=True)
             (config / "secrets.json").write_text(json.dumps({"api_key": "a", "management_key": "m"}))
+            staged_plist = state / HUBCTL.STAGED_SYSTEM_PLIST_NAME
+            staged_plist.write_text(plistlib.dumps({"Label": HUBCTL.LABEL, "WorkingDirectory": str(state)}).decode())
             daemon_plist = system_daemons / (HUBCTL.LABEL + ".plist")
-            daemon_plist.write_text(plistlib.dumps({"Label": HUBCTL.LABEL, "WorkingDirectory": str(state)}).decode())
             user_plist = user_agents / (HUBCTL.LABEL + ".plist")
             user_plist.write_text("active user proxy agent")
 
@@ -734,6 +739,8 @@ class MiniHubHelpersTest(unittest.TestCase):
 
             def fake_run(cmd, **kwargs):
                 commands.append(cmd)
+                if cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
                 if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
                     return subprocess.CompletedProcess(cmd, 113)
                 return subprocess.CompletedProcess(cmd, 0)
@@ -747,16 +754,19 @@ class MiniHubHelpersTest(unittest.TestCase):
                     with patch.object(sys, "argv", ["hubctl", action]):
                         HUBCTL.main()
                 self.assertTrue(user_plist.exists())
+                self.assertFalse(daemon_plist.exists())
                 with patch.object(sys, "argv", ["hubctl", "start"]):
                     HUBCTL.main()
 
+            self.assertTrue(daemon_plist.exists())
+            self.assertFalse(staged_plist.exists())
             self.assertFalse(user_plist.exists())
-            self.assertEqual(commands, [
+            self.assertEqual([cmd for cmd in commands if cmd[:2] != ["sudo", "install"]], [
                 ["launchctl", "kickstart", "-k", "gui/501/" + HUBCTL.LABEL],
                 ["launchctl", "bootout", "gui/501/" + HUBCTL.LABEL],
-                ["sudo", "launchctl", "enable", "system/" + HUBCTL.LABEL],
                 ["launchctl", "print", "gui/501/" + HUBCTL.LABEL],
                 ["launchctl", "bootout", "gui/501/" + HUBCTL.LABEL],
+                ["sudo", "launchctl", "enable", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "print", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)],
             ])
@@ -804,6 +814,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True)
             self.assertTrue(user_plist.exists())
+            self.assertFalse((system_daemons / (INSTALLER.LABEL + ".plist")).exists())
             self.assertFalse(any("bootstrap" in cmd or "kickstart" in cmd for cmd in seen), seen)
 
             seen.clear()
@@ -812,6 +823,9 @@ class MiniHubHelpersTest(unittest.TestCase):
                 seen.append(cmd)
                 if cmd[:2] == ["sudo", "install"]:
                     shutil.copy2(cmd[-2], cmd[-1])
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[:2] == ["sudo", "rm"]:
+                    Path(cmd[-1]).unlink(missing_ok=True)
                     return subprocess.CompletedProcess(cmd, 0)
                 if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
                     return subprocess.CompletedProcess(cmd, 113)
@@ -828,8 +842,11 @@ class MiniHubHelpersTest(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True)
             self.assertTrue(user_plist.exists())
+            self.assertFalse((system_daemons / (INSTALLER.LABEL + ".plist")).exists())
 
             seen.clear()
+            staged_plist = state / HUBCTL.STAGED_SYSTEM_PLIST_NAME
+            staged_plist.write_text(plistlib.dumps(service).decode())
             with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
                     patch.object(HUBCTL.subprocess, "run", side_effect=fail_bootout), \
                     patch.object(HUBCTL.os, "getuid", return_value=501), \
@@ -838,6 +855,8 @@ class MiniHubHelpersTest(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     HUBCTL.main()
             self.assertTrue(user_plist.exists())
+            self.assertTrue(staged_plist.exists())
+            self.assertFalse((system_daemons / (HUBCTL.LABEL + ".plist")).exists())
             self.assertFalse(any("bootstrap" in cmd or "kickstart" in cmd for cmd in seen), seen)
 
     def test_subsequent_install_detects_system_daemon_without_recreating_user_agent(self):

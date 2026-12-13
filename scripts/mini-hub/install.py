@@ -30,6 +30,7 @@ STATE = USER_DIR / ".local/share/cliproxyapi-mini"
 COMMANDS = USER_DIR / ".local/bin"
 SYSTEM_LAUNCH_DIR = Path("/Library/LaunchDaemons")
 LABEL = "com.vahaah.cliproxyapi-mini"
+STAGED_SYSTEM_PLIST_NAME = LABEL + ".system-daemon.plist"
 TAILSCALED_DAEMON_LABELS = ("sh.brew.tailscale", "homebrew.mxcl.tailscale", "com.tailscale.tailscaled")
 PANEL_URL = "https://github.com/router-for-me/Cli-Proxy-API-Management-Center/releases/download/v1.29.6/management.html"
 PANEL_SHA256 = "d3fdd62f5d33c3fd78fd0d40d14661671789381e67be424bb6280f6b1cc9521f"
@@ -556,22 +557,48 @@ def remove_user_agent(launch_dir, label):
         plist_path.unlink()
 
 
-def install_system_daemon(service, user_launch_dir, system_launch_dir=None, start=True):
+def remove_system_plist(plist_path):
+    plist_path = Path(plist_path)
+    if not plist_path.exists():
+        return
+    if os.geteuid() == 0:
+        plist_path.unlink()
+    else:
+        subprocess.run(["sudo", "rm", "-f", str(plist_path)], check=False)
+
+
+def install_system_daemon(service, user_launch_dir, system_launch_dir=None, start=True, state_dir=None):
     target_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
+    resolved_state = STATE if state_dir is None else Path(state_dir)
     plist_path = target_dir / (LABEL + ".plist")
-    write_system_plist(plist_path, plistlib.dumps(service).decode())
-    if start:
-        prefix = launchctl_prefix("system")
+    user_plist = Path(user_launch_dir) / (LABEL + ".plist")
+    staged_plist = resolved_state / STAGED_SYSTEM_PLIST_NAME
+    plist_text = plistlib.dumps(service).decode()
+    if not start and user_plist.exists():
+        private_write(staged_plist, plist_text, mode=0o600)
+        return staged_plist
+    if not start:
+        write_system_plist(plist_path, plist_text)
+        return plist_path
+    existed_before = plist_path.exists()
+    stop_user_agent(LABEL)
+    write_system_plist(plist_path, plist_text)
+    prefix = launchctl_prefix("system")
+    try:
         subprocess.run([*prefix, "enable", "system/" + LABEL], check=True)
-        stop_user_agent(LABEL)
         registered = subprocess.run([*prefix, "print", "system/" + LABEL], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
         if registered:
             subprocess.run([*prefix, "kickstart", "-k", "system/" + LABEL], check=True)
         else:
             subprocess.run([*prefix, "bootstrap", "system", str(plist_path)], check=True)
-        user_plist = Path(user_launch_dir) / (LABEL + ".plist")
-        if user_plist.exists():
-            user_plist.unlink()
+    except subprocess.CalledProcessError:
+        if not existed_before:
+            remove_system_plist(plist_path)
+        raise
+    if user_plist.exists():
+        user_plist.unlink()
+    if staged_plist.exists():
+        staged_plist.unlink()
     return plist_path
 
 
@@ -696,11 +723,16 @@ def main():
     logs.mkdir(mode=0o700, exist_ok=True)
     launch_dir = USER_DIR / "Library/LaunchAgents"
     launch_dir.mkdir(parents=True, exist_ok=True)
-    use_system_daemon = args.system_daemon or is_system_daemon_for_state(SYSTEM_LAUNCH_DIR / (LABEL + ".plist"), STATE)
+    staged_system_plist = STATE / STAGED_SYSTEM_PLIST_NAME
+    use_system_daemon = (
+        args.system_daemon
+        or is_system_daemon_for_state(SYSTEM_LAUNCH_DIR / (LABEL + ".plist"), STATE)
+        or is_system_daemon_for_state(staged_system_plist, STATE)
+    )
     service = build_service_plist(binary, config_path, logs, state_dir=STATE, system_daemon=use_system_daemon, home_dir=USER_DIR)
     install_tailscale_login(launch_dir, logs, start=not args.no_start)
     if use_system_daemon:
-        install_system_daemon(service, launch_dir, start=not args.no_start)
+        install_system_daemon(service, launch_dir, start=not args.no_start, state_dir=STATE)
     else:
         plist_path = launch_dir / (LABEL + ".plist")
         private_write(plist_path, plistlib.dumps(service).decode())

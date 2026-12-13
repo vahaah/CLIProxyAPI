@@ -26,6 +26,7 @@ CONFIG = USER_DIR / ".config/cliproxyapi-mini"
 STATE = USER_DIR / ".local/share/cliproxyapi-mini"
 SYSTEM_LAUNCH_DIR = Path("/Library/LaunchDaemons")
 LABEL = "com.vahaah.cliproxyapi-mini"
+STAGED_SYSTEM_PLIST_NAME = LABEL + ".system-daemon.plist"
 LOCAL_URL = "http://127.0.0.1:8317"
 
 LOGIN_PROVIDERS = {
@@ -163,6 +164,50 @@ def matching_system_daemon_plist(label=LABEL, state_dir=None, system_launch_dir=
         if isinstance(data, dict) and data.get("WorkingDirectory") == str(resolved_state):
             return sys_plist
     return None
+
+
+def staged_system_daemon_plist(state_dir=None):
+    resolved_state = STATE if state_dir is None else Path(state_dir)
+    staged = resolved_state / STAGED_SYSTEM_PLIST_NAME
+    if staged.exists():
+        try:
+            data = plistlib.loads(staged.read_bytes())
+        except Exception:
+            data = {}
+        if isinstance(data, dict) and data.get("WorkingDirectory") == str(resolved_state):
+            return staged
+    return None
+
+
+def install_staged_system_plist(staged_plist, system_launch_dir=None, label=LABEL):
+    sys_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
+    dest = sys_dir / (label + ".plist")
+    content = Path(staged_plist).read_text()
+    if os.geteuid() == 0:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        write_private_text(dest, content, mode=0o644)
+        os.chown(dest, 0, 0)
+        return dest
+    fd, temporary = tempfile.mkstemp(prefix=".mini-hub-daemon-", suffix=".plist")
+    try:
+        os.fchmod(fd, 0o644)
+        with os.fdopen(fd, "w") as stream:
+            stream.write(content)
+        subprocess.run(["sudo", "install", "-o", "root", "-g", "wheel", "-m", "0644", temporary, str(dest)], check=True)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return dest
+
+
+def remove_system_plist(plist_path):
+    plist_path = Path(plist_path)
+    if not plist_path.exists():
+        return
+    if os.geteuid() == 0:
+        plist_path.unlink()
+    else:
+        subprocess.run(["sudo", "rm", "-f", str(plist_path)], check=False)
 
 
 def service_target(label=LABEL, state_dir=None, system_launch_dir=None, user_launch_dir=None, uid=None):
@@ -1209,20 +1254,32 @@ def main():
         elif args.action == "stop":
             subprocess.run(launchctl_command(["bootout", domain + "/" + LABEL], domain), check=True)
         else:
+            staged_daemon = staged_system_daemon_plist()
             prepared_daemon = matching_system_daemon_plist()
-            if domain != "system" and prepared_daemon is not None and plist_path.exists():
-                subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
+            if domain != "system" and (staged_daemon is not None or prepared_daemon is not None):
                 stop_user_agent(LABEL, domain=domain)
-                registered = subprocess.run(
-                    launchctl_command(["print", "system/" + LABEL], "system"),
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                ).returncode == 0
-                if registered:
-                    subprocess.run(launchctl_command(["kickstart", "-k", "system/" + LABEL], "system"), check=True)
-                else:
-                    subprocess.run(launchctl_command(["bootstrap", "system", str(prepared_daemon)], "system"), check=True)
-                plist_path.unlink()
+                existed_before = prepared_daemon is not None
+                if staged_daemon is not None:
+                    prepared_daemon = install_staged_system_plist(staged_daemon)
+                try:
+                    subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
+                    registered = subprocess.run(
+                        launchctl_command(["print", "system/" + LABEL], "system"),
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    ).returncode == 0
+                    if registered:
+                        subprocess.run(launchctl_command(["kickstart", "-k", "system/" + LABEL], "system"), check=True)
+                    else:
+                        subprocess.run(launchctl_command(["bootstrap", "system", str(prepared_daemon)], "system"), check=True)
+                except subprocess.CalledProcessError:
+                    if not existed_before and prepared_daemon is not None:
+                        remove_system_plist(prepared_daemon)
+                    raise
+                if plist_path.exists():
+                    plist_path.unlink()
+                if staged_daemon is not None and staged_daemon.exists():
+                    staged_daemon.unlink()
             else:
                 subprocess.run(launchctl_command(["bootstrap", domain, str(plist_path)], domain), check=True)
     elif args.action == "serve":
