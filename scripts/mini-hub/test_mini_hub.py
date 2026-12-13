@@ -588,13 +588,19 @@ class MiniHubHelpersTest(unittest.TestCase):
             (system_daemons / "sh.brew.tailscale.plist").write_text("tailscaled daemon")
 
             executed = []
+            gui_loaded = True
 
             def fake_run(cmd, **kwargs):
+                nonlocal gui_loaded
                 executed.append(cmd)
                 if cmd[0] == "go":
                     Path(cmd[cmd.index("-o") + 1]).write_bytes(b"proxy-bin")
                 elif cmd[:2] == ["sudo", "install"]:
                     shutil.copy2(cmd[-2], cmd[-1])
+                elif len(cmd) >= 2 and cmd[-2] == "bootout" and cmd[-1].endswith("/" + INSTALLER.LABEL):
+                    gui_loaded = False
+                elif len(cmd) >= 2 and cmd[-2] == "print" and cmd[-1].startswith("gui/") and cmd[-1].endswith("/" + INSTALLER.LABEL):
+                    return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
                 elif cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
                     return subprocess.CompletedProcess(cmd, 113)
                 return subprocess.CompletedProcess(cmd, 0)
@@ -741,11 +747,17 @@ class MiniHubHelpersTest(unittest.TestCase):
             ts_agent.write_text("legacy tailscale app agent")
 
             commands = []
+            gui_loaded = True
 
             def fake_run(cmd, **kwargs):
+                nonlocal gui_loaded
                 commands.append(cmd)
                 if cmd[:2] == ["sudo", "install"]:
                     shutil.copy2(cmd[-2], cmd[-1])
+                if cmd[-2:] == ["bootout", "gui/501/" + HUBCTL.LABEL]:
+                    gui_loaded = False
+                if cmd[-2:] == ["print", "gui/501/" + HUBCTL.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
                 if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
                     return subprocess.CompletedProcess(cmd, 113)
                 if cmd[-2:] == ["print", "gui/501/" + HUBCTL.LABEL + ".tailscale"]:
@@ -763,6 +775,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                 self.assertTrue(user_plist.exists())
                 self.assertTrue(ts_agent.exists())
                 self.assertFalse(daemon_plist.exists())
+                gui_loaded = True
                 with patch.object(sys, "argv", ["hubctl", "start"]):
                     HUBCTL.main()
 
@@ -775,6 +788,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                 ["launchctl", "bootout", "gui/501/" + HUBCTL.LABEL],
                 ["launchctl", "print", "gui/501/" + HUBCTL.LABEL],
                 ["launchctl", "bootout", "gui/501/" + HUBCTL.LABEL],
+                ["launchctl", "print", "gui/501/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "enable", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "print", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)],
@@ -829,14 +843,24 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertFalse(any("bootstrap" in cmd or "kickstart" in cmd for cmd in seen), seen)
 
             seen.clear()
+            gui_loaded = True
 
             def fail_bootstrap(cmd, **kwargs):
+                nonlocal gui_loaded
                 seen.append(cmd)
                 if cmd[:2] == ["sudo", "install"]:
                     shutil.copy2(cmd[-2], cmd[-1])
                     return subprocess.CompletedProcess(cmd, 0)
                 if cmd[:2] == ["sudo", "rm"]:
                     Path(cmd[-1]).unlink(missing_ok=True)
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["bootout", "gui/501/" + INSTALLER.LABEL]:
+                    gui_loaded = False
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
+                if cmd[:3] == ["launchctl", "bootstrap", "gui/501"]:
+                    gui_loaded = True
                     return subprocess.CompletedProcess(cmd, 0)
                 if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
                     return subprocess.CompletedProcess(cmd, 113)
@@ -913,7 +937,10 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertFalse((system_daemons / (HUBCTL.LABEL + ".plist")).exists())
             self.assertFalse(any("bootstrap" in cmd or "kickstart" in cmd for cmd in seen), seen)
 
+            gui_loaded = True
+
             def fail_bootstrap_and_rollback(cmd, **kwargs):
+                nonlocal gui_loaded
                 if cmd[:2] == ["sudo", "install"]:
                     shutil.copy2(cmd[-2], cmd[-1])
                     return subprocess.CompletedProcess(cmd, 0)
@@ -921,6 +948,11 @@ class MiniHubHelpersTest(unittest.TestCase):
                     if kwargs.get("check"):
                         raise subprocess.CalledProcessError(1, cmd)
                     return subprocess.CompletedProcess(cmd, 1)
+                if cmd[-2:] == ["bootout", "gui/501/" + INSTALLER.LABEL]:
+                    gui_loaded = False
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
                 if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
                     return subprocess.CompletedProcess(cmd, 113)
                 if "bootstrap" in cmd:
@@ -940,6 +972,7 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertTrue((state / INSTALLER.BACKUP_USER_PLIST_NAME).exists())
             (system_daemons / (INSTALLER.LABEL + ".plist")).unlink()
             INSTALLER.restore_user_plist(user_plist, state / INSTALLER.BACKUP_USER_PLIST_NAME)
+            gui_loaded = True
 
             with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
                     patch.object(HUBCTL.subprocess, "run", side_effect=fail_bootstrap_and_rollback), \
@@ -1047,12 +1080,18 @@ class MiniHubHelpersTest(unittest.TestCase):
                 staged_plist.write_text(plistlib.dumps(service).decode())
                 overlap_errors = []
                 nested_ran = False
+                gui_loaded = True
 
                 def overlap_run(cmd, **kwargs):
-                    nonlocal nested_ran
+                    nonlocal nested_ran, gui_loaded
                     if cmd[:2] == ["sudo", "install"]:
                         shutil.copy2(cmd[-2], cmd[-1])
                         return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[-2:] == ["bootout", "gui/501/" + HUBCTL.LABEL]:
+                        gui_loaded = False
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[-2:] == ["print", "gui/501/" + HUBCTL.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
                     if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
                         return subprocess.CompletedProcess(cmd, 113)
                     if "bootstrap" in cmd and "system" in cmd and not nested_ran:
@@ -1102,6 +1141,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                 backup_plist.unlink()
             plain_overlap_errors = []
             nested_plain_ran = False
+            gui_loaded = True
 
             def fake_check_output(cmd, **kwargs):
                 if cmd[0] == "/usr/bin/xcrun":
@@ -1111,10 +1151,15 @@ class MiniHubHelpersTest(unittest.TestCase):
                 return "deadbeef\n"
 
             def overlap_plain_install(cmd, **kwargs):
-                nonlocal nested_plain_ran
+                nonlocal nested_plain_ran, gui_loaded
                 if cmd[0] == "go":
                     Path(cmd[cmd.index("-o") + 1]).write_bytes(b"proxy-bin")
                     return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["bootout", "gui/501/" + INSTALLER.LABEL]:
+                    gui_loaded = False
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
                 if cmd[:2] == ["sudo", "install"]:
                     if not nested_plain_ran:
                         nested_plain_ran = True
@@ -1171,14 +1216,20 @@ class MiniHubHelpersTest(unittest.TestCase):
                     backup_plist.unlink()
                 staged_plist.write_text(plistlib.dumps(service).decode())
                 system_loaded = False
+                gui_loaded = True
                 seen = []
 
                 def register_then_error(cmd, **kwargs):
-                    nonlocal system_loaded
+                    nonlocal system_loaded, gui_loaded
                     seen.append(cmd)
                     if cmd[:2] == ["sudo", "install"]:
                         shutil.copy2(cmd[-2], cmd[-1])
                         return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[-2:] == ["bootout", "gui/501/" + HUBCTL.LABEL]:
+                        gui_loaded = False
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[-2:] == ["print", "gui/501/" + HUBCTL.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
                     if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
                         return subprocess.CompletedProcess(cmd, 0 if system_loaded else 113)
                     if "bootstrap" in cmd and "system" in cmd:
@@ -1217,12 +1268,18 @@ class MiniHubHelpersTest(unittest.TestCase):
                     backup_plist.unlink()
                 staged_plist.write_text(plistlib.dumps(service).decode())
                 rollback_probe_failed = False
+                gui_loaded = True
 
                 def fail_bootstrap_and_probe(cmd, **kwargs):
-                    nonlocal rollback_probe_failed
+                    nonlocal rollback_probe_failed, gui_loaded
                     if cmd[:2] == ["sudo", "install"]:
                         shutil.copy2(cmd[-2], cmd[-1])
                         return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[-2:] == ["bootout", "gui/501/" + HUBCTL.LABEL]:
+                        gui_loaded = False
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[-2:] == ["print", "gui/501/" + HUBCTL.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
                     if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
                         if rollback_probe_failed:
                             return subprocess.CompletedProcess(cmd, 1)
@@ -1368,14 +1425,20 @@ class MiniHubHelpersTest(unittest.TestCase):
             ts_agent.write_text("legacy tailscale app agent")
 
             system_loaded = False
+            gui_loaded = True
             ts_bootout_attempts = 0
             retry_commands = []
 
             def fake_run(cmd, **kwargs):
-                nonlocal system_loaded, ts_bootout_attempts
+                nonlocal system_loaded, gui_loaded, ts_bootout_attempts
                 if cmd[:2] == ["sudo", "install"]:
                     shutil.copy2(cmd[-2], cmd[-1])
                     return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["bootout", "gui/501/" + HUBCTL.LABEL]:
+                    gui_loaded = False
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "gui/501/" + HUBCTL.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
                 if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
                     return subprocess.CompletedProcess(cmd, 0 if system_loaded else 113)
                 if "bootstrap" in cmd and "system" in cmd:
@@ -1568,10 +1631,18 @@ class MiniHubHelpersTest(unittest.TestCase):
                 home_dir=home,
             )
 
+            gui_loaded = True
+
             def interrupt_on_enable(cmd, **kwargs):
+                nonlocal gui_loaded
                 if cmd[:2] == ["sudo", "install"]:
                     shutil.copy2(cmd[-2], cmd[-1])
                     return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["bootout", "gui/501/" + INSTALLER.LABEL]:
+                    gui_loaded = False
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
                 if "enable" in cmd:
                     raise KeyboardInterrupt("simulated power cut before enable")
                 return subprocess.CompletedProcess(cmd, 0)
@@ -1594,6 +1665,7 @@ class MiniHubHelpersTest(unittest.TestCase):
             user_plist.write_text("active user proxy agent")
             staged_plist = state / HUBCTL.STAGED_SYSTEM_PLIST_NAME
             staged_plist.write_text(plistlib.dumps(service).decode())
+            gui_loaded = True
             with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
                     patch.object(HUBCTL.subprocess, "run", side_effect=interrupt_on_enable), \
                     patch.object(HUBCTL.os, "getuid", return_value=501), \
@@ -1609,8 +1681,15 @@ class MiniHubHelpersTest(unittest.TestCase):
             daemon_plist.unlink()
             user_plist.write_text("active user proxy agent")
             staged_plist.write_text(plistlib.dumps(service).decode())
+            gui_loaded = True
 
             def fail_after_copy(cmd, **kwargs):
+                nonlocal gui_loaded
+                if cmd[-2:] == ["bootout", "gui/501/" + INSTALLER.LABEL]:
+                    gui_loaded = False
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
                 if cmd[:2] == ["sudo", "install"]:
                     shutil.copy2(cmd[-2], cmd[-1])
                     raise subprocess.CalledProcessError(1, cmd)
@@ -1632,8 +1711,15 @@ class MiniHubHelpersTest(unittest.TestCase):
             if staged_plist.exists():
                 staged_plist.unlink()
             user_plist.write_text("active user proxy agent")
+            gui_loaded = True
 
             def interrupt_before_copy(cmd, **kwargs):
+                nonlocal gui_loaded
+                if cmd[-2:] == ["bootout", "gui/501/" + INSTALLER.LABEL]:
+                    gui_loaded = False
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
                 if cmd[:2] == ["sudo", "install"]:
                     raise KeyboardInterrupt("simulated power cut before system copy")
                 return subprocess.CompletedProcess(cmd, 0)
@@ -1701,12 +1787,19 @@ class MiniHubHelpersTest(unittest.TestCase):
             user_plist.write_text("active user proxy agent")
             staged_plist.write_bytes(binary_plist)
             commands = []
+            gui_loaded = True
 
             def ok_run(cmd, **kwargs):
+                nonlocal gui_loaded
                 commands.append(cmd)
                 if cmd[:2] == ["sudo", "install"]:
                     shutil.copy2(cmd[-2], cmd[-1])
                     return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["bootout", "gui/501/" + HUBCTL.LABEL]:
+                    gui_loaded = False
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "gui/501/" + HUBCTL.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
                 if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
                     return subprocess.CompletedProcess(cmd, 113)
                 return subprocess.CompletedProcess(cmd, 0)
@@ -1742,6 +1835,130 @@ class MiniHubHelpersTest(unittest.TestCase):
                 INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
             self.assertEqual(plistlib.loads(daemon_plist.read_bytes()), service)
             self.assertIn(["sudo", "launchctl", "kickstart", "-k", "system/" + INSTALLER.LABEL], commands)
+
+    def test_gui_login_before_park_aborts_handoff_and_restores_user_plist(self):
+        """[control:boot-login-race]"""
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".config/cliproxyapi-mini"
+            state = home / ".local/share/cliproxyapi-mini"
+            user_agents = home / "Library/LaunchAgents"
+            system_daemons = home / "Library/LaunchDaemons"
+            logs = state / "logs"
+            for directory in (config, state, logs, user_agents, system_daemons):
+                directory.mkdir(parents=True)
+            (config / "secrets.json").write_text(json.dumps({"api_key": "a", "management_key": "m"}))
+            service = INSTALLER.build_service_plist(
+                state / "bin/cli-proxy-api",
+                config / "config.yaml",
+                logs,
+                state_dir=state,
+                system_daemon=True,
+                home_dir=home,
+            )
+            user_plist = user_agents / (INSTALLER.LABEL + ".plist")
+            daemon_plist = system_daemons / (INSTALLER.LABEL + ".plist")
+            staged_plist = state / HUBCTL.STAGED_SYSTEM_PLIST_NAME
+            backup_plist = state / HUBCTL.BACKUP_USER_PLIST_NAME
+
+            for mode in ("install", "hubctl"):
+                user_plist.write_text("active user proxy agent")
+                if daemon_plist.exists():
+                    daemon_plist.unlink()
+                if backup_plist.exists():
+                    backup_plist.unlink()
+                if staged_plist.exists():
+                    staged_plist.unlink()
+                if mode == "hubctl":
+                    staged_plist.write_text(plistlib.dumps(service).decode())
+                gui_logged_in = False
+                seen = []
+
+                def login_before_park_run(cmd, **kwargs):
+                    seen.append(cmd)
+                    if cmd[:2] == ["sudo", "install"]:
+                        shutil.copy2(cmd[-2], cmd[-1])
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 0 if gui_logged_in else 112)
+                    if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 113)
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                orig_park = INSTALLER.park_user_plist if mode == "install" else HUBCTL.park_user_plist
+
+                def park_after_login(u, b):
+                    nonlocal gui_logged_in
+                    gui_logged_in = True
+                    return orig_park(u, b)
+
+                if mode == "install":
+                    with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                            patch.object(INSTALLER.subprocess, "run", side_effect=login_before_park_run), \
+                            patch.object(INSTALLER, "park_user_plist", side_effect=park_after_login), \
+                            patch.object(INSTALLER.os, "getuid", return_value=501), \
+                            patch.object(INSTALLER.os, "geteuid", return_value=501):
+                        with self.assertRaisesRegex(RuntimeError, "active"):
+                            INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+                else:
+                    with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                            patch.object(HUBCTL.subprocess, "run", side_effect=login_before_park_run), \
+                            patch.object(HUBCTL, "park_user_plist", side_effect=park_after_login), \
+                            patch.object(HUBCTL.os, "getuid", return_value=501), \
+                            patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                            patch.object(sys, "argv", ["hubctl", "start"]):
+                        with self.assertRaisesRegex(RuntimeError, "active"):
+                            HUBCTL.main()
+                self.assertTrue(user_plist.exists(), mode)
+                self.assertFalse(daemon_plist.exists(), mode)
+                self.assertFalse(backup_plist.exists(), mode)
+                self.assertFalse(any("bootstrap" in cmd or "install" in cmd for cmd in seen), (mode, seen))
+
+            for mode in ("install", "hubctl"):
+                user_plist.write_text("active user proxy agent")
+                if daemon_plist.exists():
+                    daemon_plist.unlink()
+                if backup_plist.exists():
+                    backup_plist.unlink()
+                if staged_plist.exists():
+                    staged_plist.unlink()
+                if mode == "hubctl":
+                    staged_plist.write_text(plistlib.dumps(service).decode())
+                gui_probes = 0
+                seen = []
+
+                def fail_post_park_probe(cmd, **kwargs):
+                    nonlocal gui_probes
+                    seen.append(cmd)
+                    if cmd[:2] == ["sudo", "install"]:
+                        shutil.copy2(cmd[-2], cmd[-1])
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
+                        gui_probes += 1
+                        return subprocess.CompletedProcess(cmd, 112 if gui_probes == 1 else 1)
+                    if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 113)
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                if mode == "install":
+                    with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                            patch.object(INSTALLER.subprocess, "run", side_effect=fail_post_park_probe), \
+                            patch.object(INSTALLER.os, "getuid", return_value=501), \
+                            patch.object(INSTALLER.os, "geteuid", return_value=501):
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+                else:
+                    with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                            patch.object(HUBCTL.subprocess, "run", side_effect=fail_post_park_probe), \
+                            patch.object(HUBCTL.os, "getuid", return_value=501), \
+                            patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                            patch.object(sys, "argv", ["hubctl", "start"]):
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            HUBCTL.main()
+                self.assertTrue(user_plist.exists(), mode)
+                self.assertFalse(daemon_plist.exists(), mode)
+                self.assertFalse(backup_plist.exists(), mode)
+                self.assertFalse(any("bootstrap" in cmd or "install" in cmd for cmd in seen), (mode, seen))
 
     def test_inaccessible_launchd_directory_fails_closed_on_park_and_rollback(self):
         """[control:boot-strict-exists]"""
@@ -1798,10 +2015,18 @@ class MiniHubHelpersTest(unittest.TestCase):
             finally:
                 user_agents.chmod(0o700)
 
+            gui_loaded = True
+
             def fail_enable_after_locking_system_dir(cmd, **kwargs):
+                nonlocal gui_loaded
                 if cmd[:2] == ["sudo", "install"]:
                     shutil.copy2(cmd[-2], cmd[-1])
                     return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["bootout", "gui/501/" + INSTALLER.LABEL]:
+                    gui_loaded = False
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
                 if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
                     return subprocess.CompletedProcess(cmd, 113)
                 if "enable" in cmd:
@@ -1823,6 +2048,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                 system_daemons.chmod(0o700)
             daemon_plist.unlink()
             INSTALLER.restore_user_plist(user_plist, state / INSTALLER.BACKUP_USER_PLIST_NAME)
+            gui_loaded = True
 
             staged_plist = state / HUBCTL.STAGED_SYSTEM_PLIST_NAME
             staged_plist.write_text(plistlib.dumps(service).decode())
@@ -1872,6 +2098,8 @@ class MiniHubHelpersTest(unittest.TestCase):
                 executed.append(cmd)
                 if cmd[0] == "go":
                     Path(cmd[cmd.index("-o") + 1]).write_bytes(b"proxy-bin")
+                elif len(cmd) >= 2 and cmd[-2] == "print" and cmd[-1].startswith("gui/"):
+                    return subprocess.CompletedProcess(cmd, 113)
                 return subprocess.CompletedProcess(cmd, 0)
 
             def fake_check_output(cmd, **kwargs):

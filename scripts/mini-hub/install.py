@@ -767,17 +767,22 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
             if not existed_before and not staged_existed_before and path_exists_strict(staged_plist):
                 staged_plist.unlink()
             raise
+        gui_target = "gui/" + str(os.getuid()) + "/" + LABEL
+        gui_reappeared = False
         try:
             park_user_plist(user_plist, backup_plist)
+            if is_service_loaded(gui_target):
+                gui_reappeared = True
+                raise RuntimeError(f"GUI service {gui_target} became active before system write")
             write_system_plist(plist_path, plist_text)
-        except (OSError, subprocess.CalledProcessError) as write_error:
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as write_error:
             rolled_back = rollback_system_handoff(
                 write_error,
                 plist_path,
                 user_plist,
                 backup_plist,
                 existed_before=existed_before,
-                stopped_user=stopped_user,
+                stopped_user=stopped_user and not gui_reappeared,
                 check_system_loaded=False,
             )
             if rolled_back and not staged_existed_before and path_exists_strict(staged_plist):
