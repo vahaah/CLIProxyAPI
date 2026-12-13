@@ -1,7 +1,9 @@
 import contextlib
+import errno
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import plistlib
 import shutil
@@ -44,6 +46,56 @@ def patch_synthetic_account(uid=501, user="mini", gid=20, group="staff"):
             patch.object(INSTALLER.os, "geteuid", return_value=uid), \
             patch.object(INSTALLER.pwd, "getpwuid", side_effect=lookup_user), \
             patch.object(INSTALLER.grp, "getgrgid", side_effect=lookup_group):
+        yield
+
+
+@contextlib.contextmanager
+def deny_fs_access(paths=(), directories=(), *, deny_read=False, deny_stat=False, deny_replace=False, active=None):
+    target_paths = {Path(path) for path in paths}
+    target_dirs = {Path(directory) for directory in directories}
+    is_active = (lambda: True) if active is None else active
+
+    def matches(path):
+        if not is_active():
+            return False
+        candidate = Path(path)
+        return candidate in target_paths or candidate in target_dirs or candidate.parent in target_dirs
+
+    with contextlib.ExitStack() as stack:
+        if deny_read:
+            orig_read_bytes = Path.read_bytes
+
+            def guarded_read_bytes(self):
+                if matches(self):
+                    raise PermissionError(errno.EACCES, "Permission denied", str(self))
+                return orig_read_bytes(self)
+
+            stack.enter_context(patch.object(Path, "read_bytes", autospec=True, side_effect=guarded_read_bytes))
+        if deny_stat:
+            orig_lstat = os.lstat
+            orig_stat = os.stat
+
+            def guarded_lstat(path, *args, **kwargs):
+                if matches(path):
+                    raise PermissionError(errno.EACCES, "Permission denied", str(path))
+                return orig_lstat(path, *args, **kwargs)
+
+            def guarded_stat(path, *args, **kwargs):
+                if matches(path):
+                    raise PermissionError(errno.EACCES, "Permission denied", str(path))
+                return orig_stat(path, *args, **kwargs)
+
+            stack.enter_context(patch.object(os, "lstat", side_effect=guarded_lstat))
+            stack.enter_context(patch.object(os, "stat", side_effect=guarded_stat))
+        if deny_replace:
+            orig_replace = os.replace
+
+            def guarded_replace(src, dst, *args, **kwargs):
+                if matches(src) or matches(dst):
+                    raise PermissionError(errno.EACCES, "Permission denied", str(src))
+                return orig_replace(src, dst, *args, **kwargs)
+
+            stack.enter_context(patch.object(os, "replace", side_effect=guarded_replace))
         yield
 
 
@@ -1383,8 +1435,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                     seen.append(cmd)
                     return subprocess.CompletedProcess(cmd, 0)
 
-                user_agents.chmod(0o555)
-                try:
+                with deny_fs_access(paths=(user_plist,), deny_replace=True):
                     if mode == "install":
                         with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
                                 patch.object(INSTALLER.subprocess, "run", side_effect=ok_run), \
@@ -1400,8 +1451,6 @@ class MiniHubHelpersTest(unittest.TestCase):
                                 patch.object(sys, "argv", ["hubctl", "start"]):
                             with self.assertRaises(PermissionError):
                                 HUBCTL.main()
-                finally:
-                    user_agents.chmod(0o700)
                 self.assertTrue(user_plist.exists(), mode)
                 self.assertFalse(daemon_plist.exists(), mode)
                 self.assertFalse(backup_plist.exists(), mode)
@@ -1412,13 +1461,20 @@ class MiniHubHelpersTest(unittest.TestCase):
                 if backup_plist.exists():
                     backup_plist.unlink()
                 staged_plist.write_text(plistlib.dumps(service).decode())
+                gui_dir_locked = False
 
                 def lock_gui_after_bootout(cmd, **kwargs):
+                    nonlocal gui_dir_locked
                     if "bootout" in cmd:
-                        user_agents.chmod(0o000)
+                        gui_dir_locked = True
                     return subprocess.CompletedProcess(cmd, 0)
 
-                try:
+                with deny_fs_access(
+                    directories=(user_agents,),
+                    deny_stat=True,
+                    deny_replace=True,
+                    active=lambda: gui_dir_locked,
+                ):
                     if mode == "install":
                         with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
                                 patch.object(INSTALLER.subprocess, "run", side_effect=lock_gui_after_bootout), \
@@ -1436,8 +1492,6 @@ class MiniHubHelpersTest(unittest.TestCase):
                             with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
                                 HUBCTL.main()
                             self.assertIsInstance(ctx.exception.__cause__, PermissionError)
-                finally:
-                    user_agents.chmod(0o700)
                 self.assertTrue(user_plist.exists(), mode)
                 self.assertFalse(daemon_plist.exists(), mode)
                 self.assertFalse(backup_plist.exists(), mode)
@@ -1562,8 +1616,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                     HUBCTL.service_target()
 
             daemon_plist.write_text(plistlib.dumps({"Label": INSTALLER.LABEL, "WorkingDirectory": str(state)}).decode())
-            daemon_plist.chmod(0o000)
-            try:
+            with deny_fs_access(paths=(daemon_plist,), deny_read=True):
                 with patch.multiple(
                     INSTALLER,
                     USER_DIR=home,
@@ -1578,8 +1631,6 @@ class MiniHubHelpersTest(unittest.TestCase):
                 with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons):
                     with self.assertRaises(PermissionError):
                         HUBCTL.service_target()
-            finally:
-                daemon_plist.chmod(0o644)
 
             user_plist = user_agents / (INSTALLER.LABEL + ".plist")
             backup_plist = state / INSTALLER.BACKUP_USER_PLIST_NAME
@@ -1598,7 +1649,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                     return "v8.1.23\n"
                 return "deadbeef\n"
 
-            for payload, expected_error, chmod_zero in (
+            for payload, expected_error, deny_read in (
                 ('<?xml version="1.0"?><plist><broken', xml.parsers.expat.ExpatError, False),
                 ("not valid xml", plistlib.InvalidFileException, False),
                 (plistlib.dumps({"Label": INSTALLER.LABEL}).decode(), ValueError, False),
@@ -1609,12 +1660,10 @@ class MiniHubHelpersTest(unittest.TestCase):
                 user_plist.write_text("active user proxy agent")
                 if backup_plist.exists():
                     backup_plist.unlink()
-                daemon_plist.chmod(0o644)
                 daemon_plist.write_text(payload)
                 executed = []
-                if chmod_zero:
-                    daemon_plist.chmod(0o000)
-                try:
+                read_guard = deny_fs_access(paths=(daemon_plist,), deny_read=True) if deny_read else contextlib.nullcontext()
+                with read_guard:
                     for argv in (["install.py"], ["install.py", "--system-daemon"]):
                         executed.clear()
                         with patch.multiple(
@@ -1643,8 +1692,6 @@ class MiniHubHelpersTest(unittest.TestCase):
                         with self.assertRaises(expected_error):
                             HUBCTL.service_target()
                     user_plist.write_text("active user proxy agent")
-                finally:
-                    daemon_plist.chmod(0o644)
                 self.assertEqual(daemon_plist.read_text(), payload)
 
     def test_interrupted_handoff_before_enable_never_leaves_both_autoload_plists(self):
@@ -2184,8 +2231,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                     shutil.copy2(cmd[-2], cmd[-1])
                 return subprocess.CompletedProcess(cmd, 0)
 
-            user_agents.chmod(0o000)
-            try:
+            with deny_fs_access(directories=(user_agents,), deny_stat=True):
                 with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
                         patch.object(INSTALLER.subprocess, "run", side_effect=ok_run), \
                         patch.object(INSTALLER.os, "getuid", return_value=501), \
@@ -2204,13 +2250,12 @@ class MiniHubHelpersTest(unittest.TestCase):
                         HUBCTL.main()
                 self.assertFalse(daemon_plist.exists())
                 self.assertEqual(executed, [])
-            finally:
-                user_agents.chmod(0o700)
 
             gui_loaded = True
+            system_dir_locked = False
 
             def fail_enable_after_locking_system_dir(cmd, **kwargs):
-                nonlocal gui_loaded
+                nonlocal gui_loaded, system_dir_locked
                 if cmd[:2] == ["sudo", "install"]:
                     shutil.copy2(cmd[-2], cmd[-1])
                     return subprocess.CompletedProcess(cmd, 0)
@@ -2222,11 +2267,11 @@ class MiniHubHelpersTest(unittest.TestCase):
                 if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
                     return subprocess.CompletedProcess(cmd, 113)
                 if "enable" in cmd:
-                    system_daemons.chmod(0o000)
+                    system_dir_locked = True
                     raise subprocess.CalledProcessError(1, cmd)
                 return subprocess.CompletedProcess(cmd, 0)
 
-            try:
+            with deny_fs_access(directories=(system_daemons,), deny_stat=True, active=lambda: system_dir_locked):
                 with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
                         patch.object(INSTALLER.subprocess, "run", side_effect=fail_enable_after_locking_system_dir), \
                         patch.object(INSTALLER.os, "getuid", return_value=501), \
@@ -2234,17 +2279,16 @@ class MiniHubHelpersTest(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
                         INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
                     self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
-                self.assertFalse(user_plist.exists())
-                self.assertTrue((state / INSTALLER.BACKUP_USER_PLIST_NAME).exists())
-            finally:
-                system_daemons.chmod(0o700)
+            self.assertFalse(user_plist.exists())
+            self.assertTrue((state / INSTALLER.BACKUP_USER_PLIST_NAME).exists())
             daemon_plist.unlink()
             INSTALLER.restore_user_plist(user_plist, state / INSTALLER.BACKUP_USER_PLIST_NAME)
             gui_loaded = True
+            system_dir_locked = False
 
             staged_plist = state / HUBCTL.STAGED_SYSTEM_PLIST_NAME
             staged_plist.write_text(plistlib.dumps(service).decode())
-            try:
+            with deny_fs_access(directories=(system_daemons,), deny_stat=True, active=lambda: system_dir_locked):
                 with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
                         patch.object(HUBCTL.subprocess, "run", side_effect=fail_enable_after_locking_system_dir), \
                         patch.object(HUBCTL.os, "getuid", return_value=501), \
@@ -2253,10 +2297,8 @@ class MiniHubHelpersTest(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
                         HUBCTL.main()
                     self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
-                self.assertFalse(user_plist.exists())
-                self.assertTrue((state / HUBCTL.BACKUP_USER_PLIST_NAME).exists())
-            finally:
-                system_daemons.chmod(0o700)
+            self.assertFalse(user_plist.exists())
+            self.assertTrue((state / HUBCTL.BACKUP_USER_PLIST_NAME).exists())
 
     def test_subsequent_install_detects_system_daemon_without_recreating_user_agent(self):
         """[control:boot-system-daemon-autodetect]"""
