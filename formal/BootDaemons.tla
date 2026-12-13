@@ -1,72 +1,95 @@
 ----------------------------- MODULE BootDaemons -----------------------------
-VARIABLES proxy_domain, collector_domain, tailscale_mode, staged, disk_unlocked, logged_in
+VARIABLES proxy_files, proxy_loaded, collector_domain, ts_daemon, ts_agent_file, disk_unlocked, logged_in
 
-vars == <<proxy_domain, collector_domain, tailscale_mode, staged, disk_unlocked, logged_in>>
+vars == <<proxy_files, proxy_loaded, collector_domain, ts_daemon, ts_agent_file, disk_unlocked, logged_in>>
 
-Init == /\ proxy_domain = "gui"
+Init == /\ proxy_files = {"gui"}
+        /\ proxy_loaded = {"gui"}
         /\ collector_domain = "gui"
-        /\ tailscale_mode = "app_agent"
-        /\ staged = FALSE
+        /\ ts_daemon = FALSE
+        /\ ts_agent_file = TRUE
         /\ disk_unlocked = TRUE
         /\ logged_in = TRUE
 
-SwitchTailscaleDaemon == /\ tailscale_mode = "app_agent"
-                         /\ tailscale_mode' = "tailscaled"
-                         /\ UNCHANGED <<proxy_domain, collector_domain, staged, disk_unlocked, logged_in>>
+InstallTailscaleDaemon == /\ ts_daemon = FALSE
+                          /\ ts_daemon' = TRUE
+                          /\ UNCHANGED <<proxy_files, proxy_loaded, collector_domain, ts_agent_file, disk_unlocked, logged_in>>
 
 MigrateCollector == /\ collector_domain = "gui"
                     /\ collector_domain' = "system"
-                    /\ UNCHANGED <<proxy_domain, tailscale_mode, staged, disk_unlocked, logged_in>>
+                    /\ UNCHANGED <<proxy_files, proxy_loaded, ts_daemon, ts_agent_file, disk_unlocked, logged_in>>
 
-PrepareSystemDaemon == /\ proxy_domain = "gui"
-                       /\ staged = FALSE
-                       /\ staged' = TRUE
-                       /\ proxy_domain' = "gui"
-                       /\ UNCHANGED <<collector_domain, tailscale_mode, disk_unlocked, logged_in>>
+PrepareSystemDaemon == /\ "gui" \in proxy_files
+                       /\ "staged" \notin proxy_files
+                       /\ proxy_files' = proxy_files \cup {"staged"}
+                       /\ UNCHANGED <<proxy_loaded, collector_domain, ts_daemon, ts_agent_file, disk_unlocked, logged_in>>
 
-HandoffBootoutFail == /\ proxy_domain = "gui"
-                      /\ staged = TRUE
-                      /\ proxy_domain' = "gui"
-                      /\ staged' = TRUE
-                      /\ UNCHANGED <<collector_domain, tailscale_mode, disk_unlocked, logged_in>>
+HandoffBootoutFail == /\ "staged" \in proxy_files
+                      /\ "gui" \in proxy_loaded
+                      /\ proxy_loaded' = proxy_loaded
+                      /\ UNCHANGED <<proxy_files, collector_domain, ts_daemon, ts_agent_file, disk_unlocked, logged_in>>
 
-HandoffBootstrapFail == /\ proxy_domain = "gui"
-                        /\ staged = TRUE
-                        /\ proxy_domain' = "gui"
-                        /\ staged' = TRUE
-                        /\ UNCHANGED <<collector_domain, tailscale_mode, disk_unlocked, logged_in>>
+HandoffBootstrapFail == /\ "staged" \in proxy_files
+                        /\ "gui" \in proxy_files
+                        /\ disk_unlocked = TRUE
+                        /\ proxy_loaded' = {}
+                        /\ proxy_files' = proxy_files
+                        /\ UNCHANGED <<collector_domain, ts_daemon, ts_agent_file, disk_unlocked, logged_in>>
 
-CompleteHandoff == /\ proxy_domain = "gui"
-                   /\ staged = TRUE
-                   /\ proxy_domain' = "system"
-                   /\ staged' = FALSE
-                   /\ tailscale_mode' = IF tailscale_mode = "tailscaled" THEN "tailscaled" ELSE tailscale_mode
-                   /\ UNCHANGED <<collector_domain, disk_unlocked, logged_in>>
+HandoffTsCleanupFail == /\ "staged" \in proxy_files
+                        /\ disk_unlocked = TRUE
+                        /\ ts_daemon = TRUE
+                        /\ ts_agent_file = TRUE
+                        /\ proxy_files' = {"system"}
+                        /\ proxy_loaded' = {"system"}
+                        /\ UNCHANGED <<collector_domain, ts_daemon, ts_agent_file, disk_unlocked, logged_in>>
 
-InstallUpdate == /\ proxy_domain = "system"
-                 /\ proxy_domain' = "system"
-                 /\ staged' = FALSE
-                 /\ UNCHANGED <<collector_domain, tailscale_mode, disk_unlocked, logged_in>>
+RetryStartCleanup == /\ proxy_files = {"system"}
+                     /\ "system" \in proxy_loaded
+                     /\ disk_unlocked = TRUE
+                     /\ ts_daemon = TRUE
+                     /\ ts_agent_file = TRUE
+                     /\ ts_agent_file' = FALSE
+                     /\ UNCHANGED <<proxy_files, proxy_loaded, collector_domain, ts_daemon, disk_unlocked, logged_in>>
+
+CompleteHandoff == /\ "staged" \in proxy_files
+                   /\ disk_unlocked = TRUE
+                   /\ proxy_files' = {"system"}
+                   /\ proxy_loaded' = {"system"}
+                   /\ ts_agent_file' = IF ts_daemon THEN FALSE ELSE ts_agent_file
+                   /\ UNCHANGED <<collector_domain, ts_daemon, disk_unlocked, logged_in>>
+
+InstallUpdate == /\ proxy_files = {"system"}
+                 /\ disk_unlocked = TRUE
+                 /\ proxy_files' = {"system"}
+                 /\ proxy_loaded' = {"system"}
+                 /\ ts_agent_file' = IF ts_daemon THEN FALSE ELSE ts_agent_file
+                 /\ UNCHANGED <<collector_domain, ts_daemon, disk_unlocked, logged_in>>
 
 PowerCut == /\ disk_unlocked = TRUE
             /\ disk_unlocked' = FALSE
             /\ logged_in' = FALSE
-            /\ UNCHANGED <<proxy_domain, collector_domain, tailscale_mode, staged>>
+            /\ proxy_loaded' = {}
+            /\ UNCHANGED <<proxy_files, collector_domain, ts_daemon, ts_agent_file>>
 
 UnlockDisk == /\ disk_unlocked = FALSE
               /\ disk_unlocked' = TRUE
-              /\ UNCHANGED <<proxy_domain, collector_domain, tailscale_mode, staged, logged_in>>
+              /\ proxy_loaded' = IF "system" \in proxy_files THEN {"system"} ELSE {}
+              /\ UNCHANGED <<proxy_files, collector_domain, ts_daemon, ts_agent_file, logged_in>>
 
 UserLogin == /\ disk_unlocked = TRUE
              /\ logged_in = FALSE
              /\ logged_in' = TRUE
-             /\ UNCHANGED <<proxy_domain, collector_domain, tailscale_mode, staged, disk_unlocked>>
+             /\ proxy_loaded' = proxy_loaded \cup (IF "gui" \in proxy_files THEN {"gui"} ELSE {})
+             /\ UNCHANGED <<proxy_files, collector_domain, ts_daemon, ts_agent_file, disk_unlocked>>
 
-Next == \/ SwitchTailscaleDaemon
+Next == \/ InstallTailscaleDaemon
         \/ MigrateCollector
         \/ PrepareSystemDaemon
         \/ HandoffBootoutFail
         \/ HandoffBootstrapFail
+        \/ HandoffTsCleanupFail
+        \/ RetryStartCleanup
         \/ CompleteHandoff
         \/ InstallUpdate
         \/ PowerCut
@@ -75,8 +98,10 @@ Next == \/ SwitchTailscaleDaemon
 
 Spec == Init /\ [][Next]_vars
 
-SingleDomainActive == proxy_domain \in {"gui", "system"} /\ collector_domain \in {"gui", "system"}
-TailscaleVariantExclusive == tailscale_mode \in {"app_agent", "tailscaled"}
-BootReadyBeforeLogin == (proxy_domain = "system" /\ collector_domain = "system" /\ tailscale_mode = "tailscaled" /\ disk_unlocked) =>
-                        (staged = FALSE)
+SingleDomainActive == /\ ~("gui" \in proxy_files /\ "system" \in proxy_files)
+                      /\ ~("gui" \in proxy_loaded /\ "system" \in proxy_loaded)
+                      /\ collector_domain \in {"gui", "system"}
+
+BootReadyBeforeLogin == (proxy_files = {"system"} /\ collector_domain = "system" /\ ts_daemon /\ ~ts_agent_file /\ disk_unlocked) =>
+                        (proxy_loaded = {"system"})
 =============================================================================

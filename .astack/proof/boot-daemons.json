@@ -3,7 +3,7 @@
   "change": "Run proxy, usage collector, and Tailscale as pre-login system LaunchDaemons",
   "base": "d77631fe102031571a5a34a501718943e95a8150",
   "scope": [
-    {"path": "**", "obligation": "BOOT-1", "modelRefs": ["PrepareSystemDaemon", "CompleteHandoff", "InstallUpdate"]}
+    {"path": "**", "obligation": "BOOT-1", "modelRefs": ["PrepareSystemDaemon", "CompleteHandoff", "RetryStartCleanup", "InstallUpdate"]}
   ],
   "domain": {
     "context": "Boot daemon lifecycle",
@@ -11,9 +11,8 @@
     "aggregate": {"path": "scripts/mini-hub/install.py", "symbol": "install_system_daemon"},
     "terms": ["BootService", "LaunchDomain", "PowerRecovery"],
     "invariants": [
-      {"name": "Each service runs in only one launchd domain", "modelRef": "SingleDomainActive"},
-      {"name": "Only one Tailscale variant runs at a time", "modelRef": "TailscaleVariantExclusive"},
-      {"name": "All migrated services start in the system domain with no staged leftover after disk unlock", "modelRef": "BootReadyBeforeLogin"}
+      {"name": "Each service runs in only one launchd domain across both files on disk and loaded jobs", "modelRef": "SingleDomainActive"},
+      {"name": "All migrated services load in the system domain after disk unlock before user login", "modelRef": "BootReadyBeforeLogin"}
     ],
     "adrs": [{"file": "docs/adr/0005-boot-daemons-for-proxy-and-tailscale.md", "decision": "D1"}],
     "controls": {"matrix": "formal/boot-daemons-matrix.json", "criteria": ["BOOT-1"]}
@@ -21,7 +20,7 @@
   "category": {
     "carrier": {
       "kind": "artifact",
-      "contract": "Installing or updating the Mini hub in system-daemon mode stages --no-start plists outside /Library/LaunchDaemons, enforces strict bootout and rollback on handoff failure, removes conflicting user LaunchAgent plists only after system startup succeeds, and routes lifecycle commands to the active launchd domain."
+      "contract": "Installing or updating the Mini hub in system-daemon mode stages --no-start plists outside /Library/LaunchDaemons, fails closed on launchctl print and bootout errors, reports incomplete rollback on removal failure, removes legacy agents only after system startup succeeds, and retries pending Tailscale cleanup cleanly."
     },
     "objects": [
       {"name": "BootService", "link": {"path": "scripts/mini-hub/install.py", "symbol": "build_service_plist"}},
@@ -58,21 +57,22 @@
     "typedWitness": "scripts/mini-hub/test_mini_hub.py"
   },
   "abstraction": {
-    "hides": "Plist staging, sudo privilege escalation, strict launchctl bootout checks, rollback on bootstrap failure, legacy LaunchAgent cleanup, and Tailscale CLI path precedence.",
+    "hides": "Plist staging, sudo privilege escalation, strict launchctl print and bootout checks, rollback error chaining, retryable legacy Tailscale cleanup, and Tailscale CLI path precedence.",
     "callersKnow": [
       "install.py without --system-daemon keeps user LaunchAgent behavior until a system daemon or staged plist matching STATE exists.",
-      "hubctl stop and restart target gui/<uid> while a user agent plist remains, and hubctl start completes staged handoff cleanly.",
+      "hubctl stop and restart target gui/<uid> while a user agent plist remains, and hubctl start completes staged handoff and retryable Tailscale cleanup.",
       "FileVault stays enabled and requires disk unlock after a power cut before boot daemons run."
     ],
-    "deletionTest": "Without staged preparation, strict bootout error handling, and domain detection in install.py and hubctl.py, partial handoffs or updates can leave duplicate plists competing for port 8317.",
+    "deletionTest": "Without staged preparation, fail-closed launchctl checks, rollback verification, and domain detection in install.py and hubctl.py, partial handoffs or updates can leave duplicate plists or loaded jobs competing for port 8317.",
     "alternatives": [
       {"name": "Write directly to /Library/LaunchDaemons during --no-start", "rejectedBecause": "A reboot before handoff can start both the RunAtLoad system daemon and the user LaunchAgent."},
-      {"name": "Ignore launchctl bootout failures", "rejectedBecause": "Handoff can report success while the old user proxy still holds port 8317."},
+      {"name": "Treat any nonzero launchctl print status as absent", "rejectedBecause": "A lookup error while the GUI proxy runs causes handoff to skip bootout and leave both proxies loaded."},
       {"name": "Disable FileVault with Automatic Login for Tailscale.app", "rejectedBecause": "It removes pre-boot disk encryption protection for hub credentials."}
     ],
     "relation": [
       {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "install_system_daemon"}, "modelAction": "PrepareSystemDaemon"},
       {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "install_system_daemon"}, "modelAction": "CompleteHandoff"},
+      {"concrete": {"path": "scripts/mini-hub/hubctl.py", "symbol": "cleanup_legacy_tailscale_agent"}, "modelAction": "RetryStartCleanup"},
       {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "main"}, "modelAction": "InstallUpdate"}
     ],
     "omitted": [
@@ -84,31 +84,39 @@
     "module": "formal/BootDaemons.tla",
     "config": "formal/BootDaemons.cfg",
     "dependencies": [],
-    "bounds": ["Single Mini host transitioning independently across tailscaled, collector, staged proxy preparation, failed bootout, failed bootstrap, handoff, updates, power cuts, FileVault unlock, and user login."],
+    "bounds": ["Single Mini host tracking installed plist files separately from loaded jobs across independent tailscaled and collector migrations, staged preparation, bootout failure, bootstrap failure with rollback, retryable Tailscale cleanup, updates, power cuts, FileVault unlock, and user login."],
     "fairness": [],
-    "invariants": ["SingleDomainActive", "TailscaleVariantExclusive", "BootReadyBeforeLogin"],
+    "invariants": ["SingleDomainActive", "BootReadyBeforeLogin"],
     "properties": []
   },
   "negative": [
     {
       "file": "formal/BootDaemons.tla",
       "action": "PrepareSystemDaemon",
-      "original": "proxy_domain' = \"gui\"",
-      "replacement": "proxy_domain' = \"both\"",
+      "original": "proxy_files' = proxy_files \\cup {\"staged\"}",
+      "replacement": "proxy_files' = proxy_files \\cup {\"system\"}",
       "defect": "Preparing a system daemon with --no-start writes directly into /Library/LaunchDaemons while keeping the user LaunchAgent, allowing a reboot to start both proxies.",
       "expect": {"kind": "invariant", "name": "SingleDomainActive"}
     },
     {
       "file": "formal/BootDaemons.tla",
+      "action": "HandoffBootoutFail",
+      "original": "proxy_loaded' = proxy_loaded",
+      "replacement": "proxy_loaded' = proxy_loaded \\cup {\"system\"}",
+      "defect": "Skipping bootout after a lookup or bootout failure loads the system proxy while the user proxy stays loaded.",
+      "expect": {"kind": "invariant", "name": "SingleDomainActive"}
+    },
+    {
+      "file": "formal/BootDaemons.tla",
       "action": "InstallUpdate",
-      "original": "proxy_domain' = \"system\"",
-      "replacement": "proxy_domain' = \"both\"",
-      "defect": "An update recreates the user LaunchAgent while the system LaunchDaemon stays loaded, causing two proxy instances to compete for port 8317.",
+      "original": "proxy_files' = {\"system\"}",
+      "replacement": "proxy_files' = {\"gui\", \"system\"}",
+      "defect": "An update recreates the user LaunchAgent while the system LaunchDaemon stays installed, causing two proxy instances to compete for port 8317.",
       "expect": {"kind": "invariant", "name": "SingleDomainActive"}
     }
   ],
   "limits": [
-    "The TLA+ model verifies launchd domain exclusivity across staged preparation, partial handoff failures, updates, and power cycles, not physical power loss or Tailscale network reachability.",
+    "The TLA+ model verifies launchd file and loaded-job exclusivity across staged preparation, failed handoffs, retries, updates, and power cycles, not physical power loss or Tailscale network reachability.",
     "Live host checks verify pmset settings, LaunchDaemons, Tailscale Serve routes, and collector health after migration."
   ]
 }

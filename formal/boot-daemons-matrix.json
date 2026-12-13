@@ -10,7 +10,8 @@
         "boot-system-daemon-autodetect",
         "boot-hubctl-lifecycle",
         "boot-staged-handoff",
-        "boot-handoff-failures"
+        "boot-handoff-failures",
+        "boot-retry-cleanup"
       ]
     }
   ],

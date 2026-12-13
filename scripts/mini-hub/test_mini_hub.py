@@ -933,6 +933,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                 self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
 
     def test_hubctl_start_retry_finishes_pending_tailscale_cleanup_without_double_bootstrap(self):
+        """[control:boot-retry-cleanup]"""
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
             config = home / ".config/cliproxyapi-mini"
