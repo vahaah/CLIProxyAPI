@@ -143,8 +143,8 @@ def load_mcp_servers():
 
 def tailscale_binary():
     for candidate in (
-        shutil.which("tailscale"),
         "/opt/homebrew/bin/tailscale",
+        shutil.which("tailscale"),
         "/usr/local/bin/tailscale",
         "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
     ):

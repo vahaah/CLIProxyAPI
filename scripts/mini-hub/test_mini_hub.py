@@ -972,8 +972,13 @@ class MiniHubHelpersTest(unittest.TestCase):
                     HUBCTL.main()
             self.assertEqual(commands, [["launchctl", "kickstart", "-k", "gui/501/" + HUBCTL.LABEL]])
 
-            with patch.object(HUBCTL.shutil, "which", return_value=None), \
-                    patch.object(HUBCTL.Path, "exists", autospec=True, side_effect=lambda self: str(self) == "/opt/homebrew/bin/tailscale"):
+            with patch.object(HUBCTL.shutil, "which", return_value="/usr/local/bin/tailscale"), \
+                    patch.object(
+                        HUBCTL.Path,
+                        "exists",
+                        autospec=True,
+                        side_effect=lambda self: str(self) in ("/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"),
+                    ):
                 self.assertEqual(HUBCTL.tailscale_binary(), "/opt/homebrew/bin/tailscale")
 
 
