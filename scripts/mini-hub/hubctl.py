@@ -4,6 +4,7 @@
 import argparse
 from collections import Counter
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -235,14 +236,41 @@ def remove_system_plist(plist_path):
         subprocess.run(["sudo", "rm", "-f", str(plist_path)], check=True)
 
 
+def move_file_strict(source, destination, mode=0o600):
+    source = Path(source)
+    destination = Path(destination)
+    try:
+        os.replace(source, destination)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        fd, temporary = tempfile.mkstemp(prefix=".mini-hub-move-", dir=destination.parent)
+        try:
+            os.fchmod(fd, mode)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(source.read_bytes())
+            os.replace(temporary, destination)
+            try:
+                source.unlink()
+            except OSError:
+                try:
+                    destination.unlink()
+                except OSError:
+                    pass
+                raise
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+    destination.chmod(mode)
+
+
 def park_user_plist(user_plist, backup_plist):
     user_plist = Path(user_plist)
     backup_plist = Path(backup_plist)
     if not path_exists_strict(user_plist):
         return False
     backup_plist.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    shutil.move(str(user_plist), str(backup_plist))
-    backup_plist.chmod(0o600)
+    move_file_strict(user_plist, backup_plist, mode=0o600)
     return True
 
 
@@ -251,8 +279,7 @@ def restore_user_plist(user_plist, backup_plist):
     backup_plist = Path(backup_plist)
     if path_exists_strict(backup_plist) and not path_exists_strict(user_plist):
         user_plist.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(backup_plist), str(user_plist))
-        user_plist.chmod(0o600)
+        move_file_strict(backup_plist, user_plist, mode=0o600)
 
 
 @contextlib.contextmanager
@@ -282,7 +309,6 @@ def rollback_system_handoff(
     backup_plist,
     *,
     existed_before,
-    parked,
     stopped_user,
     check_system_loaded,
     domain=None,
@@ -318,17 +344,17 @@ def rollback_system_handoff(
                 f"Incomplete rollback: {plist_path} still exists after removal following launchd error ({cause})"
             ) from cause
         return
-    if parked:
-        try:
-            restore_user_plist(user_plist, backup_plist)
-        except OSError as restore_error:
-            raise RuntimeError(
-                f"Incomplete rollback: failed to restore {user_plist} ({restore_error}) after handoff error ({cause})"
-            ) from cause
+    try:
+        restore_user_plist(user_plist, backup_plist)
+    except OSError as restore_error:
+        raise RuntimeError(
+            f"Incomplete rollback: failed to restore {user_plist} ({restore_error}) after handoff error ({cause})"
+        ) from cause
     if stopped_user:
         try:
-            if path_exists_strict(user_plist):
-                reload_user_agent(user_plist, domain=domain)
+            if not path_exists_strict(user_plist):
+                raise FileNotFoundError(str(user_plist))
+            reload_user_agent(user_plist, domain=domain)
         except (OSError, subprocess.CalledProcessError) as reload_error:
             raise RuntimeError(
                 f"Incomplete rollback: failed to reload {user_plist} ({reload_error}) after handoff error ({cause})"
@@ -1416,8 +1442,8 @@ def main():
                     stopped_user = stop_user_agent(LABEL, domain=domain)
                     existed_before = prepared_daemon is not None
                     target_daemon = prepared_daemon if prepared_daemon is not None else (SYSTEM_LAUNCH_DIR / (LABEL + ".plist"))
-                    parked = park_user_plist(plist_path, backup_plist)
                     try:
+                        park_user_plist(plist_path, backup_plist)
                         if staged_daemon is not None:
                             prepared_daemon = install_staged_system_plist(staged_daemon)
                     except (OSError, subprocess.CalledProcessError) as write_error:
@@ -1427,7 +1453,6 @@ def main():
                             plist_path,
                             backup_plist,
                             existed_before=existed_before,
-                            parked=parked,
                             stopped_user=stopped_user,
                             check_system_loaded=False,
                             domain=domain,
@@ -1447,7 +1472,6 @@ def main():
                             plist_path,
                             backup_plist,
                             existed_before=existed_before,
-                            parked=parked,
                             stopped_user=stopped_user,
                             check_system_loaded=True,
                             domain=domain,

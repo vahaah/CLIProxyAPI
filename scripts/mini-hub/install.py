@@ -4,6 +4,7 @@
 import argparse
 import contextlib
 from datetime import datetime, timezone
+import errno
 import fcntl
 import grp
 import hashlib
@@ -598,14 +599,41 @@ def remove_system_plist(plist_path):
         subprocess.run(["sudo", "rm", "-f", str(plist_path)], check=True)
 
 
+def move_file_strict(source, destination, mode=0o600):
+    source = Path(source)
+    destination = Path(destination)
+    try:
+        os.replace(source, destination)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        fd, temporary = tempfile.mkstemp(prefix=".mini-hub-move-", dir=destination.parent)
+        try:
+            os.fchmod(fd, mode)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(source.read_bytes())
+            os.replace(temporary, destination)
+            try:
+                source.unlink()
+            except OSError:
+                try:
+                    destination.unlink()
+                except OSError:
+                    pass
+                raise
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+    destination.chmod(mode)
+
+
 def park_user_plist(user_plist, backup_plist):
     user_plist = Path(user_plist)
     backup_plist = Path(backup_plist)
     if not path_exists_strict(user_plist):
         return False
     backup_plist.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    shutil.move(str(user_plist), str(backup_plist))
-    backup_plist.chmod(0o600)
+    move_file_strict(user_plist, backup_plist, mode=0o600)
     return True
 
 
@@ -614,8 +642,7 @@ def restore_user_plist(user_plist, backup_plist):
     backup_plist = Path(backup_plist)
     if path_exists_strict(backup_plist) and not path_exists_strict(user_plist):
         user_plist.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(backup_plist), str(user_plist))
-        user_plist.chmod(0o600)
+        move_file_strict(backup_plist, user_plist, mode=0o600)
 
 
 @contextlib.contextmanager
@@ -645,7 +672,6 @@ def rollback_system_handoff(
     backup_plist,
     *,
     existed_before,
-    parked,
     stopped_user,
     check_system_loaded,
     prefix=("launchctl",),
@@ -681,17 +707,17 @@ def rollback_system_handoff(
                 f"Incomplete rollback: {plist_path} still exists after removal following launchd error ({cause})"
             ) from cause
         return
-    if parked:
-        try:
-            restore_user_plist(user_plist, backup_plist)
-        except OSError as restore_error:
-            raise RuntimeError(
-                f"Incomplete rollback: failed to restore {user_plist} ({restore_error}) after handoff error ({cause})"
-            ) from cause
+    try:
+        restore_user_plist(user_plist, backup_plist)
+    except OSError as restore_error:
+        raise RuntimeError(
+            f"Incomplete rollback: failed to restore {user_plist} ({restore_error}) after handoff error ({cause})"
+        ) from cause
     if stopped_user:
         try:
-            if path_exists_strict(user_plist):
-                reload_user_agent(user_plist)
+            if not path_exists_strict(user_plist):
+                raise FileNotFoundError(str(user_plist))
+            reload_user_agent(user_plist)
         except (OSError, subprocess.CalledProcessError) as reload_error:
             raise RuntimeError(
                 f"Incomplete rollback: failed to reload {user_plist} ({reload_error}) after handoff error ({cause})"
@@ -716,8 +742,8 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
         existed_before = path_exists_strict(plist_path)
         path_exists_strict(user_plist)
         stopped_user = stop_user_agent(LABEL)
-        parked = park_user_plist(user_plist, backup_plist)
         try:
+            park_user_plist(user_plist, backup_plist)
             write_system_plist(plist_path, plist_text)
         except (OSError, subprocess.CalledProcessError) as write_error:
             rollback_system_handoff(
@@ -726,7 +752,6 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
                 user_plist,
                 backup_plist,
                 existed_before=existed_before,
-                parked=parked,
                 stopped_user=stopped_user,
                 check_system_loaded=False,
             )
@@ -745,7 +770,6 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
                 user_plist,
                 backup_plist,
                 existed_before=existed_before,
-                parked=parked,
                 stopped_user=stopped_user,
                 check_system_loaded=True,
                 prefix=prefix,

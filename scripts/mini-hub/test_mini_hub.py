@@ -1178,6 +1178,101 @@ class MiniHubHelpersTest(unittest.TestCase):
                 self.assertFalse(user_plist.exists(), mode)
                 self.assertTrue(backup_plist.exists(), mode)
 
+    def test_failed_park_move_reloads_stopped_agent_or_reports_incomplete_rollback(self):
+        """[control:boot-park-rollback]"""
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".config/cliproxyapi-mini"
+            state = home / ".local/share/cliproxyapi-mini"
+            user_agents = home / "Library/LaunchAgents"
+            system_daemons = home / "Library/LaunchDaemons"
+            logs = state / "logs"
+            for directory in (config, state, logs, user_agents, system_daemons):
+                directory.mkdir(parents=True)
+            (config / "secrets.json").write_text(json.dumps({"api_key": "a", "management_key": "m"}))
+            service = INSTALLER.build_service_plist(
+                state / "bin/cli-proxy-api",
+                config / "config.yaml",
+                logs,
+                state_dir=state,
+                system_daemon=True,
+                home_dir=home,
+            )
+            user_plist = user_agents / (INSTALLER.LABEL + ".plist")
+            daemon_plist = system_daemons / (INSTALLER.LABEL + ".plist")
+            backup_plist = state / HUBCTL.BACKUP_USER_PLIST_NAME
+            staged_plist = state / HUBCTL.STAGED_SYSTEM_PLIST_NAME
+
+            for mode in ("install", "hubctl"):
+                user_plist.write_text("active user proxy agent")
+                if backup_plist.exists():
+                    backup_plist.unlink()
+                staged_plist.write_text(plistlib.dumps(service).decode())
+                seen = []
+
+                def ok_run(cmd, **kwargs):
+                    seen.append(cmd)
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                user_agents.chmod(0o555)
+                try:
+                    if mode == "install":
+                        with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                                patch.object(INSTALLER.subprocess, "run", side_effect=ok_run), \
+                                patch.object(INSTALLER.os, "getuid", return_value=501), \
+                                patch.object(INSTALLER.os, "geteuid", return_value=501):
+                            with self.assertRaises(PermissionError):
+                                INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+                    else:
+                        with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                                patch.object(HUBCTL.subprocess, "run", side_effect=ok_run), \
+                                patch.object(HUBCTL.os, "getuid", return_value=501), \
+                                patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                                patch.object(sys, "argv", ["hubctl", "start"]):
+                            with self.assertRaises(PermissionError):
+                                HUBCTL.main()
+                finally:
+                    user_agents.chmod(0o700)
+                self.assertTrue(user_plist.exists(), mode)
+                self.assertFalse(daemon_plist.exists(), mode)
+                self.assertFalse(backup_plist.exists(), mode)
+                self.assertIn(["launchctl", "bootstrap", "gui/501", str(user_plist)], seen)
+
+            for mode in ("install", "hubctl"):
+                user_plist.write_text("active user proxy agent")
+                if backup_plist.exists():
+                    backup_plist.unlink()
+                staged_plist.write_text(plistlib.dumps(service).decode())
+
+                def lock_gui_after_bootout(cmd, **kwargs):
+                    if "bootout" in cmd:
+                        user_agents.chmod(0o000)
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                try:
+                    if mode == "install":
+                        with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                                patch.object(INSTALLER.subprocess, "run", side_effect=lock_gui_after_bootout), \
+                                patch.object(INSTALLER.os, "getuid", return_value=501), \
+                                patch.object(INSTALLER.os, "geteuid", return_value=501):
+                            with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
+                                INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+                            self.assertIsInstance(ctx.exception.__cause__, PermissionError)
+                    else:
+                        with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                                patch.object(HUBCTL.subprocess, "run", side_effect=lock_gui_after_bootout), \
+                                patch.object(HUBCTL.os, "getuid", return_value=501), \
+                                patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                                patch.object(sys, "argv", ["hubctl", "start"]):
+                            with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
+                                HUBCTL.main()
+                            self.assertIsInstance(ctx.exception.__cause__, PermissionError)
+                finally:
+                    user_agents.chmod(0o700)
+                self.assertTrue(user_plist.exists(), mode)
+                self.assertFalse(daemon_plist.exists(), mode)
+                self.assertFalse(backup_plist.exists(), mode)
+
     def test_hubctl_start_retry_finishes_pending_tailscale_cleanup_without_double_bootstrap(self):
         """[control:boot-retry-cleanup]"""
         with tempfile.TemporaryDirectory() as temporary:
