@@ -29,6 +29,12 @@ HandoffBootoutFail == /\ "staged" \in proxy_files
                       /\ proxy_loaded' = proxy_loaded
                       /\ UNCHANGED <<proxy_files, collector_domain, ts_daemon, ts_agent_file, disk_unlocked, logged_in>>
 
+HandoffParkGuiFail == /\ "staged" \in proxy_files
+                      /\ "gui" \in proxy_files
+                      /\ disk_unlocked = TRUE
+                      /\ proxy_files' = proxy_files
+                      /\ UNCHANGED <<proxy_loaded, collector_domain, ts_daemon, ts_agent_file, disk_unlocked, logged_in>>
+
 HandoffParkGui == /\ "staged" \in proxy_files
                   /\ "gui" \in proxy_files
                   /\ disk_unlocked = TRUE
@@ -43,12 +49,26 @@ HandoffWriteSystem == /\ "staged" \in proxy_files
                       /\ proxy_files' = proxy_files \cup {"system"}
                       /\ UNCHANGED <<proxy_loaded, collector_domain, ts_daemon, ts_agent_file, disk_unlocked, logged_in>>
 
-HandoffBootstrapRollback == /\ "system" \in proxy_files
-                            /\ "backup" \in proxy_files
-                            /\ proxy_loaded = {}
-                            /\ disk_unlocked = TRUE
-                            /\ proxy_files' = (proxy_files \ {"system", "backup"}) \cup {"gui"}
-                            /\ UNCHANGED <<proxy_loaded, collector_domain, ts_daemon, ts_agent_file, disk_unlocked, logged_in>>
+HandoffRollbackRemoveFail == /\ "system" \in proxy_files
+                             /\ "backup" \in proxy_files
+                             /\ proxy_loaded = {}
+                             /\ disk_unlocked = TRUE
+                             /\ proxy_files' = proxy_files
+                             /\ UNCHANGED <<proxy_loaded, collector_domain, ts_daemon, ts_agent_file, disk_unlocked, logged_in>>
+
+HandoffRollbackRemoveSystem == /\ "system" \in proxy_files
+                               /\ "backup" \in proxy_files
+                               /\ proxy_loaded = {}
+                               /\ disk_unlocked = TRUE
+                               /\ proxy_files' = proxy_files \ {"system"}
+                               /\ UNCHANGED <<proxy_loaded, collector_domain, ts_daemon, ts_agent_file, disk_unlocked, logged_in>>
+
+HandoffRestoreGui == /\ "backup" \in proxy_files
+                     /\ "system" \notin proxy_files
+                     /\ proxy_loaded = {}
+                     /\ disk_unlocked = TRUE
+                     /\ proxy_files' = (proxy_files \ {"backup"}) \cup {"gui"}
+                     /\ UNCHANGED <<proxy_loaded, collector_domain, ts_daemon, ts_agent_file, disk_unlocked, logged_in>>
 
 HandoffTsCleanupFail == /\ "system" \in proxy_files
                         /\ "backup" \in proxy_files
@@ -103,9 +123,12 @@ Next == \/ InstallTailscaleDaemon
         \/ MigrateCollector
         \/ PrepareSystemDaemon
         \/ HandoffBootoutFail
+        \/ HandoffParkGuiFail
         \/ HandoffParkGui
         \/ HandoffWriteSystem
-        \/ HandoffBootstrapRollback
+        \/ HandoffRollbackRemoveFail
+        \/ HandoffRollbackRemoveSystem
+        \/ HandoffRestoreGui
         \/ HandoffTsCleanupFail
         \/ HandoffStartSuccess
         \/ RetryStartCleanup

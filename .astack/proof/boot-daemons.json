@@ -3,7 +3,7 @@
   "change": "Run proxy, usage collector, and Tailscale as pre-login system LaunchDaemons",
   "base": "d77631fe102031571a5a34a501718943e95a8150",
   "scope": [
-    {"path": "**", "obligation": "BOOT-1", "modelRefs": ["PrepareSystemDaemon", "HandoffParkGui", "HandoffWriteSystem", "HandoffStartSuccess", "RetryStartCleanup", "InstallUpdate"]}
+    {"path": "**", "obligation": "BOOT-1", "modelRefs": ["PrepareSystemDaemon", "HandoffParkGuiFail", "HandoffParkGui", "HandoffWriteSystem", "HandoffRollbackRemoveFail", "HandoffRollbackRemoveSystem", "HandoffRestoreGui", "HandoffStartSuccess", "RetryStartCleanup", "InstallUpdate"]}
   ],
   "domain": {
     "context": "Boot daemon lifecycle",
@@ -20,7 +20,7 @@
   "category": {
     "carrier": {
       "kind": "artifact",
-      "contract": "Installing or updating the Mini hub in system-daemon mode stages --no-start plists outside /Library/LaunchDaemons, fails closed on plist read and launchctl errors, parks the GUI plist in STATE before writing /Library/LaunchDaemons, reports incomplete rollback without restoring dual plists, and retries pending Tailscale cleanup cleanly."
+      "contract": "Installing or updating the Mini hub in system-daemon mode stages --no-start plists outside /Library/LaunchDaemons, checks launchd plist paths strictly with os.lstat, fails closed on plist read and launchctl errors, parks the GUI plist in STATE before writing /Library/LaunchDaemons, restores the GUI plist only after verifying system plist absence, and retries pending Tailscale cleanup cleanly."
     },
     "objects": [
       {"name": "BootService", "link": {"path": "scripts/mini-hub/install.py", "symbol": "build_service_plist"}},
@@ -73,6 +73,8 @@
       {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "install_system_daemon"}, "modelAction": "PrepareSystemDaemon"},
       {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "park_user_plist"}, "modelAction": "HandoffParkGui"},
       {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "write_system_plist"}, "modelAction": "HandoffWriteSystem"},
+      {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "remove_system_plist"}, "modelAction": "HandoffRollbackRemoveSystem"},
+      {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "restore_user_plist"}, "modelAction": "HandoffRestoreGui"},
       {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "install_system_daemon"}, "modelAction": "HandoffStartSuccess"},
       {"concrete": {"path": "scripts/mini-hub/hubctl.py", "symbol": "cleanup_legacy_tailscale_agent"}, "modelAction": "RetryStartCleanup"},
       {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "main"}, "modelAction": "InstallUpdate"}
@@ -86,7 +88,7 @@
     "module": "formal/BootDaemons.tla",
     "config": "formal/BootDaemons.cfg",
     "dependencies": [],
-    "bounds": ["Single Mini host tracking installed plist files separately from loaded jobs across staged preparation, multi-step GUI parking and system write, interruption between writes, rollback, retryable Tailscale cleanup, updates, power cuts, FileVault unlock, and user login."],
+    "bounds": ["Single Mini host tracking installed plist files separately from loaded jobs across staged preparation, park failures, multi-step GUI parking and system write, split rollback removal and GUI restore, interruption between writes, retryable Tailscale cleanup, updates, power cuts, FileVault unlock, and user login."],
     "fairness": [],
     "invariants": ["SingleDomainActive", "BootReadyBeforeLogin"],
     "properties": []
@@ -114,6 +116,22 @@
       "original": "proxy_files' = (proxy_files \\ {\"gui\"}) \\cup {\"backup\"}",
       "replacement": "proxy_files' = proxy_files \\cup {\"backup\"}",
       "defect": "Writing the system plist while keeping the GUI plist in ~/Library/LaunchAgents allows an interruption or power cut between writes to leave both auto-load plists on disk.",
+      "expect": {"kind": "invariant", "name": "SingleDomainActive"}
+    },
+    {
+      "file": "formal/BootDaemons.tla",
+      "action": "HandoffParkGuiFail",
+      "original": "proxy_files' = proxy_files",
+      "replacement": "proxy_files' = proxy_files \\cup {\"system\"}",
+      "defect": "Treating a directory permission error as a missing GUI plist writes the system plist while the GUI plist remains in ~/Library/LaunchAgents.",
+      "expect": {"kind": "invariant", "name": "SingleDomainActive"}
+    },
+    {
+      "file": "formal/BootDaemons.tla",
+      "action": "HandoffRollbackRemoveFail",
+      "original": "proxy_files' = proxy_files",
+      "replacement": "proxy_files' = (proxy_files \\ {\"backup\"}) \\cup {\"gui\"}",
+      "defect": "Restoring the GUI plist after a post-copy write failure or failed rollback removal leaves both GUI and system plists on disk.",
       "expect": {"kind": "invariant", "name": "SingleDomainActive"}
     },
     {

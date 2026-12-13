@@ -13,7 +13,8 @@
         "boot-handoff-failures",
         "boot-retry-cleanup",
         "boot-plist-errors",
-        "boot-interrupted-handoff"
+        "boot-interrupted-handoff",
+        "boot-strict-exists"
       ]
     }
   ],
