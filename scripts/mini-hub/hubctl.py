@@ -1516,7 +1516,15 @@ def main():
                     gui_target = gui_domain + "/" + LABEL
                     if stop_user_agent(LABEL, domain=gui_domain) and is_service_loaded(gui_target, gui_domain):
                         raise RuntimeError(f"GUI service {gui_target} remained active before system start")
-                    if not is_service_loaded("system/" + LABEL, "system"):
+                    system_loaded = is_service_loaded("system/" + LABEL, "system")
+                    if staged_daemon is not None and load_plist_dict(plist_path) != load_plist_dict(staged_daemon):
+                        if system_loaded:
+                            subprocess.run(launchctl_command(["bootout", "system/" + LABEL], "system"), check=True)
+                            if is_service_loaded("system/" + LABEL, "system"):
+                                raise RuntimeError(f"System service system/{LABEL} remained active before staged update")
+                            system_loaded = False
+                        install_staged_system_plist(staged_daemon)
+                    if not system_loaded:
                         subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
                         subprocess.run(launchctl_command(["bootstrap", "system", str(plist_path)], "system"), check=True)
                     if path_exists_strict(backup_plist):

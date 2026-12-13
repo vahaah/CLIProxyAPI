@@ -1919,6 +1919,112 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertEqual(plistlib.loads(daemon_plist.read_bytes()), service)
             self.assertIn(["sudo", "launchctl", "kickstart", "-k", "system/" + INSTALLER.LABEL], commands)
 
+            old_service = dict(service, KeepAlive=False)
+            backup_plist = state / HUBCTL.BACKUP_USER_PLIST_NAME
+            for trigger in ("copy_fail", "login_during_move"):
+                user_plist.write_text("active user proxy agent")
+                daemon_plist.write_bytes(plistlib.dumps(old_service))
+                if backup_plist.exists():
+                    backup_plist.unlink()
+                staged_plist.write_bytes(binary_plist)
+                gui_loaded = trigger == "copy_fail"
+                system_loaded = False
+                fail_first_copy = trigger == "copy_fail"
+                retry_commands = []
+
+                def staged_retry_run(cmd, **kwargs):
+                    nonlocal gui_loaded, system_loaded, fail_first_copy
+                    retry_commands.append(cmd)
+                    if cmd[:2] == ["sudo", "install"]:
+                        if fail_first_copy:
+                            fail_first_copy = False
+                            raise subprocess.CalledProcessError(1, cmd)
+                        shutil.copy2(cmd[-2], cmd[-1])
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[-2:] == ["bootout", "gui/501/" + HUBCTL.LABEL]:
+                        gui_loaded = False
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[-2:] == ["print", "gui/501/" + HUBCTL.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
+                    if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 0 if system_loaded else 113)
+                    if "bootstrap" in cmd and "system" in cmd:
+                        system_loaded = True
+                        return subprocess.CompletedProcess(cmd, 0)
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                orig_park = HUBCTL.park_user_plist
+
+                def park_with_login(src, dst):
+                    nonlocal gui_loaded
+                    if trigger == "login_during_move":
+                        gui_loaded = True
+                    return orig_park(src, dst)
+
+                with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                        patch.object(HUBCTL.subprocess, "run", side_effect=staged_retry_run), \
+                        patch.object(HUBCTL, "park_user_plist", side_effect=park_with_login), \
+                        patch.object(HUBCTL.os, "getuid", return_value=501), \
+                        patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                        patch.object(sys, "argv", ["hubctl", "start"]):
+                    expected_exc = subprocess.CalledProcessError if trigger == "copy_fail" else RuntimeError
+                    with self.assertRaises(expected_exc):
+                        HUBCTL.main()
+                self.assertFalse(user_plist.exists(), trigger)
+                self.assertTrue(backup_plist.exists(), trigger)
+                self.assertTrue(staged_plist.exists(), trigger)
+                self.assertEqual(plistlib.loads(daemon_plist.read_bytes())["KeepAlive"], False, trigger)
+
+                retry_commands.clear()
+                with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                        patch.object(HUBCTL.subprocess, "run", side_effect=staged_retry_run), \
+                        patch.object(HUBCTL.os, "getuid", return_value=501), \
+                        patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                        patch.object(sys, "argv", ["hubctl", "start"]):
+                    HUBCTL.main()
+                self.assertEqual(daemon_plist.read_bytes(), binary_plist, trigger)
+                self.assertEqual(plistlib.loads(daemon_plist.read_bytes())["KeepAlive"], True, trigger)
+                self.assertFalse(staged_plist.exists(), trigger)
+                self.assertFalse(backup_plist.exists(), trigger)
+                self.assertTrue(system_loaded, trigger)
+                self.assertFalse(gui_loaded, trigger)
+                self.assertIn(["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)], retry_commands, trigger)
+
+            daemon_plist.write_bytes(plistlib.dumps(old_service))
+            staged_plist.write_bytes(binary_plist)
+            system_loaded = True
+            gui_loaded = False
+            reload_commands = []
+
+            def loaded_staged_run(cmd, **kwargs):
+                nonlocal system_loaded
+                reload_commands.append(cmd)
+                if cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "gui/501/" + HUBCTL.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 113)
+                if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 0 if system_loaded else 113)
+                if cmd[-2:] == ["bootout", "system/" + HUBCTL.LABEL]:
+                    system_loaded = False
+                    return subprocess.CompletedProcess(cmd, 0)
+                if "bootstrap" in cmd and "system" in cmd:
+                    system_loaded = True
+                    return subprocess.CompletedProcess(cmd, 0)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=loaded_staged_run), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["hubctl", "start"]):
+                HUBCTL.main()
+            self.assertEqual(daemon_plist.read_bytes(), binary_plist)
+            self.assertFalse(staged_plist.exists())
+            self.assertIn(["sudo", "launchctl", "bootout", "system/" + HUBCTL.LABEL], reload_commands)
+            self.assertIn(["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)], reload_commands)
+
     def test_gui_login_before_park_aborts_handoff_and_restores_user_plist(self):
         """[control:boot-login-race]"""
         with tempfile.TemporaryDirectory() as temporary:
