@@ -32,6 +32,7 @@ SYSTEM_LAUNCH_DIR = Path("/Library/LaunchDaemons")
 LABEL = "com.vahaah.cliproxyapi-mini"
 STAGED_SYSTEM_PLIST_NAME = LABEL + ".system-daemon.plist"
 TAILSCALED_DAEMON_LABELS = ("sh.brew.tailscale", "homebrew.mxcl.tailscale", "com.tailscale.tailscaled")
+LAUNCHCTL_ABSENT_CODES = (113, 3)
 PANEL_URL = "https://github.com/router-for-me/Cli-Proxy-API-Management-Center/releases/download/v1.29.6/management.html"
 PANEL_SHA256 = "d3fdd62f5d33c3fd78fd0d40d14661671789381e67be424bb6280f6b1cc9521f"
 CLIENT_COMMANDS = (
@@ -542,11 +543,19 @@ def write_system_plist(plist_path, content):
     return True
 
 
+def is_service_loaded(target, prefix=("launchctl",)):
+    command = [*prefix, "print", target]
+    result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode == 0:
+        return True
+    if result.returncode in LAUNCHCTL_ABSENT_CODES:
+        return False
+    raise subprocess.CalledProcessError(result.returncode, command)
+
+
 def stop_user_agent(label):
-    domain = "gui/" + str(os.getuid())
-    target = domain + "/" + label
-    loaded = subprocess.run(["launchctl", "print", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-    if loaded:
+    target = "gui/" + str(os.getuid()) + "/" + label
+    if is_service_loaded(target):
         subprocess.run(["launchctl", "bootout", target], check=True)
 
 
@@ -586,8 +595,7 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
     prefix = launchctl_prefix("system")
     try:
         subprocess.run([*prefix, "enable", "system/" + LABEL], check=True)
-        registered = subprocess.run([*prefix, "print", "system/" + LABEL], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-        if registered:
+        if is_service_loaded("system/" + LABEL, prefix=prefix):
             subprocess.run([*prefix, "kickstart", "-k", "system/" + LABEL], check=True)
         else:
             subprocess.run([*prefix, "bootstrap", "system", str(plist_path)], check=True)
@@ -622,8 +630,7 @@ def install_tailscale_login(launch_dir, logs, start=True, system_launch_dir=None
     }).decode())
     if start:
         domain = "gui/" + str(os.getuid())
-        registered = subprocess.run(["launchctl", "print", domain + "/" + label], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-        if not registered:
+        if not is_service_loaded(domain + "/" + label):
             subprocess.run(["launchctl", "bootstrap", domain, str(plist_path)], check=True)
     return True
 
@@ -738,8 +745,7 @@ def main():
         private_write(plist_path, plistlib.dumps(service).decode())
         if not args.no_start:
             domain = "gui/" + str(os.getuid())
-            registered = subprocess.run(["launchctl", "print", domain + "/" + LABEL], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-            if registered:
+            if is_service_loaded(domain + "/" + LABEL):
                 subprocess.run(["launchctl", "kickstart", "-k", domain + "/" + LABEL], check=True)
             else:
                 subprocess.run(["launchctl", "bootstrap", domain, str(plist_path)], check=True)

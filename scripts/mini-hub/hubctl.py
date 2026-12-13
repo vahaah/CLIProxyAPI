@@ -28,6 +28,7 @@ SYSTEM_LAUNCH_DIR = Path("/Library/LaunchDaemons")
 LABEL = "com.vahaah.cliproxyapi-mini"
 STAGED_SYSTEM_PLIST_NAME = LABEL + ".system-daemon.plist"
 TAILSCALED_DAEMON_LABELS = ("sh.brew.tailscale", "homebrew.mxcl.tailscale", "com.tailscale.tailscaled")
+LAUNCHCTL_ABSENT_CODES = (113, 3)
 LOCAL_URL = "http://127.0.0.1:8317"
 
 LOGIN_PROVIDERS = {
@@ -233,11 +234,20 @@ def launchctl_command(arguments, domain):
     return [*prefix, *arguments]
 
 
+def is_service_loaded(target, domain):
+    command = launchctl_command(["print", target], domain)
+    result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode == 0:
+        return True
+    if result.returncode in LAUNCHCTL_ABSENT_CODES:
+        return False
+    raise subprocess.CalledProcessError(result.returncode, command)
+
+
 def stop_user_agent(label, domain=None):
     resolved_domain = ("gui/" + str(os.getuid())) if domain is None else domain
     target = resolved_domain + "/" + label
-    loaded = subprocess.run(["launchctl", "print", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-    if loaded:
+    if is_service_loaded(target, resolved_domain):
         subprocess.run(["launchctl", "bootout", target], check=True)
 
 
@@ -1269,12 +1279,7 @@ def main():
                     prepared_daemon = install_staged_system_plist(staged_daemon)
                 try:
                     subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
-                    registered = subprocess.run(
-                        launchctl_command(["print", "system/" + LABEL], "system"),
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    ).returncode == 0
-                    if registered:
+                    if is_service_loaded("system/" + LABEL, "system"):
                         subprocess.run(launchctl_command(["kickstart", "-k", "system/" + LABEL], "system"), check=True)
                     else:
                         subprocess.run(launchctl_command(["bootstrap", "system", str(prepared_daemon)], "system"), check=True)

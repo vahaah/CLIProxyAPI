@@ -595,7 +595,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                 elif cmd[:2] == ["sudo", "install"]:
                     shutil.copy2(cmd[-2], cmd[-1])
                 elif cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
-                    return subprocess.CompletedProcess(cmd, 1)
+                    return subprocess.CompletedProcess(cmd, 113)
                 return subprocess.CompletedProcess(cmd, 0)
 
             def fake_check_output(cmd, **kwargs):
@@ -866,6 +866,35 @@ class MiniHubHelpersTest(unittest.TestCase):
                     HUBCTL.main()
             self.assertTrue(user_plist.exists())
             self.assertTrue(staged_plist.exists())
+            self.assertFalse((system_daemons / (HUBCTL.LABEL + ".plist")).exists())
+            self.assertFalse(any("bootstrap" in cmd or "kickstart" in cmd for cmd in seen), seen)
+
+            def fail_print(cmd, **kwargs):
+                seen.append(cmd)
+                if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 1)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            seen.clear()
+            with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(INSTALLER.subprocess, "run", side_effect=fail_print), \
+                    patch.object(INSTALLER.os, "getuid", return_value=501), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True)
+            self.assertTrue(user_plist.exists())
+            self.assertFalse((system_daemons / (INSTALLER.LABEL + ".plist")).exists())
+            self.assertFalse(any("bootstrap" in cmd or "kickstart" in cmd for cmd in seen), seen)
+
+            seen.clear()
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=fail_print), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["hubctl", "start"]):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    HUBCTL.main()
+            self.assertTrue(user_plist.exists())
             self.assertFalse((system_daemons / (HUBCTL.LABEL + ".plist")).exists())
             self.assertFalse(any("bootstrap" in cmd or "kickstart" in cmd for cmd in seen), seen)
 
