@@ -27,6 +27,7 @@ STATE = USER_DIR / ".local/share/cliproxyapi-mini"
 SYSTEM_LAUNCH_DIR = Path("/Library/LaunchDaemons")
 LABEL = "com.vahaah.cliproxyapi-mini"
 STAGED_SYSTEM_PLIST_NAME = LABEL + ".system-daemon.plist"
+TAILSCALED_DAEMON_LABELS = ("sh.brew.tailscale", "homebrew.mxcl.tailscale", "com.tailscale.tailscaled")
 LOCAL_URL = "http://127.0.0.1:8317"
 
 LOGIN_PROVIDERS = {
@@ -198,6 +199,11 @@ def install_staged_system_plist(staged_plist, system_launch_dir=None, label=LABE
         if os.path.exists(temporary):
             os.unlink(temporary)
     return dest
+
+
+def has_tailscale_system_daemon(system_launch_dir=None):
+    sys_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
+    return any((sys_dir / (name + ".plist")).exists() for name in TAILSCALED_DAEMON_LABELS)
 
 
 def remove_system_plist(plist_path):
@@ -1280,6 +1286,12 @@ def main():
                     plist_path.unlink()
                 if staged_daemon is not None and staged_daemon.exists():
                     staged_daemon.unlink()
+                if has_tailscale_system_daemon():
+                    ts_label = LABEL + ".tailscale"
+                    stop_user_agent(ts_label, domain=domain)
+                    ts_plist = plist_path.parent / (ts_label + ".plist")
+                    if ts_plist.exists():
+                        ts_plist.unlink()
             else:
                 subprocess.run(launchctl_command(["bootstrap", domain, str(plist_path)], domain), check=True)
     elif args.action == "serve":

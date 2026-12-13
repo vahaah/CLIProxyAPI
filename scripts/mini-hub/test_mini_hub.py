@@ -734,6 +734,9 @@ class MiniHubHelpersTest(unittest.TestCase):
             daemon_plist = system_daemons / (HUBCTL.LABEL + ".plist")
             user_plist = user_agents / (HUBCTL.LABEL + ".plist")
             user_plist.write_text("active user proxy agent")
+            (system_daemons / "homebrew.mxcl.tailscale.plist").write_text("legacy brew tailscaled")
+            ts_agent = user_agents / (HUBCTL.LABEL + ".tailscale.plist")
+            ts_agent.write_text("legacy tailscale app agent")
 
             commands = []
 
@@ -742,6 +745,8 @@ class MiniHubHelpersTest(unittest.TestCase):
                 if cmd[:2] == ["sudo", "install"]:
                     shutil.copy2(cmd[-2], cmd[-1])
                 if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 113)
+                if cmd[-2:] == ["print", "gui/501/" + HUBCTL.LABEL + ".tailscale"]:
                     return subprocess.CompletedProcess(cmd, 113)
                 return subprocess.CompletedProcess(cmd, 0)
 
@@ -754,6 +759,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                     with patch.object(sys, "argv", ["hubctl", action]):
                         HUBCTL.main()
                 self.assertTrue(user_plist.exists())
+                self.assertTrue(ts_agent.exists())
                 self.assertFalse(daemon_plist.exists())
                 with patch.object(sys, "argv", ["hubctl", "start"]):
                     HUBCTL.main()
@@ -761,6 +767,7 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertTrue(daemon_plist.exists())
             self.assertFalse(staged_plist.exists())
             self.assertFalse(user_plist.exists())
+            self.assertFalse(ts_agent.exists())
             self.assertEqual([cmd for cmd in commands if cmd[:2] != ["sudo", "install"]], [
                 ["launchctl", "kickstart", "-k", "gui/501/" + HUBCTL.LABEL],
                 ["launchctl", "bootout", "gui/501/" + HUBCTL.LABEL],
@@ -769,6 +776,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                 ["sudo", "launchctl", "enable", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "print", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)],
+                ["launchctl", "print", "gui/501/" + HUBCTL.LABEL + ".tailscale"],
             ])
 
     def test_handoff_stops_on_bootout_or_bootstrap_error_and_keeps_user_plist(self):
