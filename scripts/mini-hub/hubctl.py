@@ -1456,12 +1456,14 @@ def main():
                     existed_before = prepared_daemon is not None
                     target_daemon = prepared_daemon if prepared_daemon is not None else (SYSTEM_LAUNCH_DIR / (LABEL + ".plist"))
                     gui_target = domain + "/" + LABEL
-                    gui_reappeared = False
+                    gui_state = "absent"
                     try:
                         park_user_plist(plist_path, backup_plist)
+                        gui_state = "unknown"
                         if is_service_loaded(gui_target, domain):
-                            gui_reappeared = True
+                            gui_state = "active"
                             raise RuntimeError(f"GUI service {gui_target} became active before system write")
+                        gui_state = "absent"
                         if staged_daemon is not None:
                             prepared_daemon = install_staged_system_plist(staged_daemon)
                     except (OSError, RuntimeError, subprocess.CalledProcessError) as write_error:
@@ -1471,7 +1473,7 @@ def main():
                             plist_path,
                             backup_plist,
                             existed_before=existed_before,
-                            stopped_user=stopped_user and not gui_reappeared,
+                            stopped_user=stopped_user and gui_state == "absent",
                             check_system_loaded=False,
                             domain=domain,
                         )

@@ -769,12 +769,14 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
                 staged_plist.unlink()
             raise
         gui_target = "gui/" + str(os.getuid()) + "/" + LABEL
-        gui_reappeared = False
+        gui_state = "absent"
         try:
             park_user_plist(user_plist, backup_plist)
+            gui_state = "unknown"
             if is_service_loaded(gui_target):
-                gui_reappeared = True
+                gui_state = "active"
                 raise RuntimeError(f"GUI service {gui_target} became active before system write")
+            gui_state = "absent"
             write_system_plist(plist_path, plist_text)
         except (OSError, RuntimeError, subprocess.CalledProcessError) as write_error:
             rolled_back = rollback_system_handoff(
@@ -783,7 +785,7 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
                 user_plist,
                 backup_plist,
                 existed_before=existed_before,
-                stopped_user=stopped_user and not gui_reappeared,
+                stopped_user=stopped_user and gui_state == "absent",
                 check_system_loaded=False,
             )
             if rolled_back and not staged_existed_before and path_exists_strict(staged_plist):

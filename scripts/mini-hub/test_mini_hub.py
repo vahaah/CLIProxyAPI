@@ -1951,7 +1951,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                         return subprocess.CompletedProcess(cmd, 0)
                     if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
                         gui_probes += 1
-                        return subprocess.CompletedProcess(cmd, 112 if gui_probes == 1 else 1)
+                        return subprocess.CompletedProcess(cmd, 0 if gui_probes == 1 else 1)
                     if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
                         return subprocess.CompletedProcess(cmd, 113)
                     return subprocess.CompletedProcess(cmd, 0)
