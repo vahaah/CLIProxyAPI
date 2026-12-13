@@ -724,7 +724,7 @@ def rollback_system_handoff(
             ) from cause
 
 
-def install_system_daemon(service, user_launch_dir, system_launch_dir=None, start=True, state_dir=None):
+def install_system_daemon(service, user_launch_dir, system_launch_dir=None, start=True, state_dir=None, _locked=False):
     target_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
     resolved_state = STATE if state_dir is None else Path(state_dir)
     plist_path = target_dir / (LABEL + ".plist")
@@ -732,7 +732,8 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
     staged_plist = resolved_state / STAGED_SYSTEM_PLIST_NAME
     backup_plist = resolved_state / BACKUP_USER_PLIST_NAME
     plist_text = plistlib.dumps(service).decode()
-    with handoff_lock(resolved_state):
+    lock_ctx = contextlib.nullcontext() if _locked else handoff_lock(resolved_state)
+    with lock_ctx:
         existing_system = load_plist_dict(plist_path)
         if not start and path_exists_strict(user_plist):
             private_write(staged_plist, plist_text, mode=0o600)
@@ -904,22 +905,23 @@ def main():
     launch_dir = USER_DIR / "Library/LaunchAgents"
     launch_dir.mkdir(parents=True, exist_ok=True)
     staged_system_plist = STATE / STAGED_SYSTEM_PLIST_NAME
-    existing_system_daemon = is_system_daemon_for_state(SYSTEM_LAUNCH_DIR / (LABEL + ".plist"), STATE)
-    existing_staged_daemon = is_system_daemon_for_state(staged_system_plist, STATE)
-    use_system_daemon = args.system_daemon or existing_system_daemon or existing_staged_daemon
-    service = build_service_plist(binary, config_path, logs, state_dir=STATE, system_daemon=use_system_daemon, home_dir=USER_DIR)
-    install_tailscale_login(launch_dir, logs, start=not args.no_start)
-    if use_system_daemon:
-        install_system_daemon(service, launch_dir, start=not args.no_start, state_dir=STATE)
-    else:
-        plist_path = launch_dir / (LABEL + ".plist")
-        private_write(plist_path, plistlib.dumps(service).decode())
-        if not args.no_start:
-            domain = "gui/" + str(os.getuid())
-            if is_service_loaded(domain + "/" + LABEL):
-                subprocess.run(["launchctl", "kickstart", "-k", domain + "/" + LABEL], check=True)
-            else:
-                subprocess.run(["launchctl", "bootstrap", domain, str(plist_path)], check=True)
+    with handoff_lock(STATE):
+        existing_system_daemon = is_system_daemon_for_state(SYSTEM_LAUNCH_DIR / (LABEL + ".plist"), STATE)
+        existing_staged_daemon = is_system_daemon_for_state(staged_system_plist, STATE)
+        use_system_daemon = args.system_daemon or existing_system_daemon or existing_staged_daemon
+        service = build_service_plist(binary, config_path, logs, state_dir=STATE, system_daemon=use_system_daemon, home_dir=USER_DIR)
+        install_tailscale_login(launch_dir, logs, start=not args.no_start)
+        if use_system_daemon:
+            install_system_daemon(service, launch_dir, start=not args.no_start, state_dir=STATE, _locked=True)
+        else:
+            plist_path = launch_dir / (LABEL + ".plist")
+            private_write(plist_path, plistlib.dumps(service).decode())
+            if not args.no_start:
+                domain = "gui/" + str(os.getuid())
+                if is_service_loaded(domain + "/" + LABEL):
+                    subprocess.run(["launchctl", "kickstart", "-k", domain + "/" + LABEL], check=True)
+                else:
+                    subprocess.run(["launchctl", "bootstrap", domain, str(plist_path)], check=True)
     print(f"Installed native Mini hub. Config: {config_path}")
     print(f"Commands: {', '.join(CLIENT_COMMANDS)}")
 

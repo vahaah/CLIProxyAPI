@@ -1087,6 +1087,81 @@ class MiniHubHelpersTest(unittest.TestCase):
                 self.assertTrue(daemon_plist.exists(), mode)
                 self.assertFalse(user_plist.exists(), mode)
 
+            commands_dir = home / ".local/bin"
+            commands_dir.mkdir(parents=True, exist_ok=True)
+            (config / "static").mkdir(parents=True, exist_ok=True)
+            (config / "config.yaml").write_text("existing\n")
+            (config / "static/management.html").write_text("panel")
+            user_plist.write_text("active user proxy agent")
+            if daemon_plist.exists():
+                daemon_plist.unlink()
+            if staged_plist.exists():
+                staged_plist.unlink()
+            backup_plist = state / HUBCTL.BACKUP_USER_PLIST_NAME
+            if backup_plist.exists():
+                backup_plist.unlink()
+            plain_overlap_errors = []
+            nested_plain_ran = False
+
+            def fake_check_output(cmd, **kwargs):
+                if cmd[0] == "/usr/bin/xcrun":
+                    return "/sdk\n"
+                if cmd[1] == "describe":
+                    return "v8.1.23\n"
+                return "deadbeef\n"
+
+            def overlap_plain_install(cmd, **kwargs):
+                nonlocal nested_plain_ran
+                if cmd[0] == "go":
+                    Path(cmd[cmd.index("-o") + 1]).write_bytes(b"proxy-bin")
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[:2] == ["sudo", "install"]:
+                    if not nested_plain_ran:
+                        nested_plain_ran = True
+                        try:
+                            with patch.multiple(
+                                INSTALLER,
+                                USER_DIR=home,
+                                CONFIG=config,
+                                STATE=state,
+                                COMMANDS=commands_dir,
+                                SYSTEM_LAUNCH_DIR=system_daemons,
+                            ), patch.object(INSTALLER.subprocess, "run", side_effect=overlap_plain_install), \
+                                    patch.object(INSTALLER.subprocess, "check_output", side_effect=fake_check_output), \
+                                    patch.object(INSTALLER.os, "getuid", return_value=501), \
+                                    patch.object(INSTALLER.os, "geteuid", return_value=501), \
+                                    patch.object(sys, "argv", ["install.py"]), \
+                                    patch.object(sys, "platform", "darwin"), \
+                                    contextlib.redirect_stdout(io.StringIO()):
+                                INSTALLER.main()
+                        except RuntimeError as error:
+                            plain_overlap_errors.append(error)
+                    shutil.copy2(cmd[-2], cmd[-1])
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 113)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.multiple(
+                INSTALLER,
+                USER_DIR=home,
+                CONFIG=config,
+                STATE=state,
+                COMMANDS=commands_dir,
+                SYSTEM_LAUNCH_DIR=system_daemons,
+            ), patch.object(INSTALLER.subprocess, "run", side_effect=overlap_plain_install), \
+                    patch.object(INSTALLER.subprocess, "check_output", side_effect=fake_check_output), \
+                    patch.object(INSTALLER.os, "getuid", return_value=501), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["install.py", "--system-daemon"]), \
+                    patch.object(sys, "platform", "darwin"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                INSTALLER.main()
+            self.assertEqual(len(plain_overlap_errors), 1)
+            self.assertIn("handoff", str(plain_overlap_errors[0]).lower())
+            self.assertTrue(daemon_plist.exists())
+            self.assertFalse(user_plist.exists())
+
             for mode in ("install", "hubctl"):
                 user_plist.write_text("active user proxy agent")
                 if daemon_plist.exists():
