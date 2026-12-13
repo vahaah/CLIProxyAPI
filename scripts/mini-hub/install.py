@@ -3,11 +3,13 @@
 
 import argparse
 from datetime import datetime, timezone
+import grp
 import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
+import pwd
 import re
 import secrets
 import shutil
@@ -26,7 +28,9 @@ USER_DIR = Path.home()
 CONFIG = USER_DIR / ".config/cliproxyapi-mini"
 STATE = USER_DIR / ".local/share/cliproxyapi-mini"
 COMMANDS = USER_DIR / ".local/bin"
+SYSTEM_LAUNCH_DIR = Path("/Library/LaunchDaemons")
 LABEL = "com.vahaah.cliproxyapi-mini"
+TAILSCALED_DAEMON_LABELS = ("sh.brew.tailscale", "com.tailscale.tailscaled")
 PANEL_URL = "https://github.com/router-for-me/Cli-Proxy-API-Management-Center/releases/download/v1.29.6/management.html"
 PANEL_SHA256 = "d3fdd62f5d33c3fd78fd0d40d14661671789381e67be424bb6280f6b1cc9521f"
 CLIENT_COMMANDS = (
@@ -457,13 +461,118 @@ def install_clients(client):
             destination.unlink()
 
 
-def install_tailscale_login(launch_dir, logs, start=True):
+def load_plist_dict(path):
+    path = Path(path)
+    if not path.exists():
+        return {}
+    try:
+        data = plistlib.loads(path.read_bytes())
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def is_system_daemon_for_state(plist_path, state_dir):
+    data = load_plist_dict(plist_path)
+    if not data:
+        return False
+    return data.get("WorkingDirectory") == str(state_dir)
+
+
+def has_tailscale_system_daemon(system_launch_dir=None):
+    launch_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
+    return any((launch_dir / (name + ".plist")).exists() for name in TAILSCALED_DAEMON_LABELS)
+
+
+def build_service_plist(binary, config_path, logs, state_dir=None, system_daemon=False, user_name=None, group_name=None, home_dir=None):
+    working_dir = STATE if state_dir is None else Path(state_dir)
+    env = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"}
+    service = {
+        "Label": LABEL,
+        "ProgramArguments": ["/usr/bin/caffeinate", "-is", str(binary), "--config", str(config_path)],
+        "WorkingDirectory": str(working_dir),
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "ThrottleInterval": 10,
+        "Umask": 0o077,
+        "ProcessType": "Background",
+        "EnvironmentVariables": env,
+        "StandardOutPath": str(logs / "launchd.log"),
+        "StandardErrorPath": str(logs / "launchd.log"),
+    }
+    if system_daemon:
+        entry = pwd.getpwuid(os.getuid())
+        resolved_user = user_name or entry.pw_name
+        resolved_group = group_name or grp.getgrgid(entry.pw_gid).gr_name
+        resolved_home = str(USER_DIR if home_dir is None else Path(home_dir))
+        service["UserName"] = resolved_user
+        service["GroupName"] = resolved_group
+        env["HOME"] = resolved_home
+        env["USER"] = resolved_user
+    return service
+
+
+def launchctl_prefix(domain):
+    return ["sudo", "launchctl"] if (domain == "system" and os.geteuid() != 0) else ["launchctl"]
+
+
+def write_system_plist(plist_path, content):
+    plist_path = Path(plist_path)
+    if plist_path.exists():
+        try:
+            if plist_path.read_text() == content:
+                return False
+        except OSError:
+            pass
+    if os.geteuid() == 0:
+        plist_path.parent.mkdir(parents=True, exist_ok=True)
+        private_write(plist_path, content, mode=0o644)
+        os.chown(plist_path, 0, 0)
+        return True
+    fd, temporary = tempfile.mkstemp(prefix=".mini-hub-daemon-", suffix=".plist")
+    try:
+        os.fchmod(fd, 0o644)
+        with os.fdopen(fd, "w") as stream:
+            stream.write(content)
+        subprocess.run(["sudo", "install", "-o", "root", "-g", "wheel", "-m", "0644", temporary, str(plist_path)], check=True)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return True
+
+
+def remove_user_agent(launch_dir, label):
+    plist_path = Path(launch_dir) / (label + ".plist")
+    domain = "gui/" + str(os.getuid())
+    subprocess.run(["launchctl", "bootout", domain + "/" + label], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if plist_path.exists():
+        plist_path.unlink()
+
+
+def install_system_daemon(service, user_launch_dir, system_launch_dir=None, start=True):
+    target_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
+    plist_path = target_dir / (LABEL + ".plist")
+    write_system_plist(plist_path, plistlib.dumps(service).decode())
+    remove_user_agent(user_launch_dir, LABEL)
+    if start:
+        prefix = launchctl_prefix("system")
+        subprocess.run([*prefix, "enable", "system/" + LABEL], check=True)
+        registered = subprocess.run([*prefix, "print", "system/" + LABEL], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        if registered:
+            subprocess.run([*prefix, "kickstart", "-k", "system/" + LABEL], check=True)
+        else:
+            subprocess.run([*prefix, "bootstrap", "system", str(plist_path)], check=True)
+    return plist_path
+
+
+def install_tailscale_login(launch_dir, logs, start=True, system_launch_dir=None):
+    label = LABEL + ".tailscale"
+    if has_tailscale_system_daemon(system_launch_dir):
+        remove_user_agent(launch_dir, label)
+        return False
     tailscale_app = Path("/Applications/Tailscale.app")
     if not tailscale_app.exists():
         return False
-    # Use Launch Services independently of the app's Start on Login helper.
-    # Opening an already-running app leaves its active VPN tunnel running.
-    label = LABEL + ".tailscale"
     plist_path = launch_dir / (label + ".plist")
     private_write(plist_path, plistlib.dumps({
         "Label": label,
@@ -486,6 +595,7 @@ def main():
     parser.add_argument("--client", action="store_true", help="install an exported client bundle")
     parser.add_argument("--helpers", action="store_true", help="update hubctl and client wrappers without rebuilding or restarting the proxy")
     parser.add_argument("--no-start", action="store_true", help="prepare service without loading launchd")
+    parser.add_argument("--system-daemon", action="store_true", help="install as a pre-login system LaunchDaemon under /Library/LaunchDaemons")
     args = parser.parse_args()
     if args.client and args.helpers:
         parser.error("--client and --helpers are mutually exclusive")
@@ -575,29 +685,21 @@ def main():
     logs.mkdir(mode=0o700, exist_ok=True)
     launch_dir = USER_DIR / "Library/LaunchAgents"
     launch_dir.mkdir(parents=True, exist_ok=True)
-    service = {
-        "Label": LABEL,
-        "ProgramArguments": ["/usr/bin/caffeinate", "-is", str(binary), "--config", str(config_path)],
-        "WorkingDirectory": str(STATE),
-        "RunAtLoad": True,
-        "KeepAlive": True,
-        "ThrottleInterval": 10,
-        "Umask": 0o077,
-        "ProcessType": "Background",
-        "EnvironmentVariables": {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
-        "StandardOutPath": str(logs / "launchd.log"),
-        "StandardErrorPath": str(logs / "launchd.log"),
-    }
-    plist_path = launch_dir / (LABEL + ".plist")
-    private_write(plist_path, plistlib.dumps(service).decode())
+    use_system_daemon = args.system_daemon or is_system_daemon_for_state(SYSTEM_LAUNCH_DIR / (LABEL + ".plist"), STATE)
+    service = build_service_plist(binary, config_path, logs, state_dir=STATE, system_daemon=use_system_daemon, home_dir=USER_DIR)
     install_tailscale_login(launch_dir, logs, start=not args.no_start)
-    if not args.no_start:
-        domain = "gui/" + str(os.getuid())
-        registered = subprocess.run(["launchctl", "print", domain + "/" + LABEL], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-        if registered:
-            subprocess.run(["launchctl", "kickstart", "-k", domain + "/" + LABEL], check=True)
-        else:
-            subprocess.run(["launchctl", "bootstrap", domain, str(plist_path)], check=True)
+    if use_system_daemon:
+        install_system_daemon(service, launch_dir, start=not args.no_start)
+    else:
+        plist_path = launch_dir / (LABEL + ".plist")
+        private_write(plist_path, plistlib.dumps(service).decode())
+        if not args.no_start:
+            domain = "gui/" + str(os.getuid())
+            registered = subprocess.run(["launchctl", "print", domain + "/" + LABEL], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+            if registered:
+                subprocess.run(["launchctl", "kickstart", "-k", domain + "/" + LABEL], check=True)
+            else:
+                subprocess.run(["launchctl", "bootstrap", domain, str(plist_path)], check=True)
     print(f"Installed native Mini hub. Config: {config_path}")
     print(f"Commands: {', '.join(CLIENT_COMMANDS)}")
 

@@ -36,16 +36,28 @@ ask you to enable HTTPS in the Tailscale admin console. It uses Serve; Funnel
 and public port forwarding are unnecessary. Tailscale permissions should only
 allow devices and people you intend to access this personal hub.
 
-The service starts automatically **at user login**, restarts after a crash, and
-holds a `caffeinate -is` assertion while running. Keep the Mini powered and
-logged in; locking the screen is fine. This user service does not run after
-logout or before login after a restart. It does not change FileVault, automatic
-login, power-loss recovery, or system-wide power settings.
+By default, `python3 scripts/mini-hub/install.py` installs a per-user
+`LaunchAgent` that starts at user login without `sudo`.
 
-When `/Applications/Tailscale.app` is installed, a second user login job opens
-Tailscale in the background. This works independently of Tailscale's own
-Start on Login preference. Existing Tailscale sign-in and background Serve
-configuration are retained.
+For pre-login boot startup and power-cut recovery on the Mini (see
+[ADR 0005](docs/adr/0005-boot-daemons-for-proxy-and-tailscale.md)):
+
+- Run `python3 scripts/mini-hub/install.py --system-daemon` to install
+  `cli-proxy-api` as `/Library/LaunchDaemons/com.vahaah.cliproxyapi-mini.plist`
+  for user `vahaah` with `RunAtLoad`, `KeepAlive`, `Umask 0077`, and
+  `caffeinate -is`. Later `python3 scripts/mini-hub/install.py` runs
+  automatically detect this system daemon and restart `system/com.vahaah.cliproxyapi-mini`
+  with no duplicate user `LaunchAgent`.
+- Run Homebrew `tailscaled` (`brew install tailscale` + `sudo brew services start tailscale`)
+  as a system `LaunchDaemon` (`sh.brew.tailscale`) instead of `/Applications/Tailscale.app`,
+  with `sudo tailscale up --operator=vahaah --advertise-exit-node` and `tailscale serve`
+  for ports `8317` and `8318`. When a `tailscaled` system daemon is present,
+  `install.py` removes the legacy `Tailscale.app` login agent.
+- Configure power recovery with `sudo pmset -a autorestart 1 sleep 0`. With
+  `FileVault` on, the Mini powers on after a power cut and waits for local or
+  LAN SSH unlock. After unlock, `tailscaled`, `cli-proxy-api`, and
+  `cpa-usage-keeper` start automatically before GUI login. For planned reboots,
+  `sudo fdesetup authrestart` skips the `FileVault` prompt once.
 
 ## Daily use
 
@@ -223,8 +235,9 @@ its separate password, SQLite storage, daily backups, and restart checks.
 | `~/.claude-hub/`, `~/.codex-hub/`, `~/.grok-hub/`, `~/.gemini-hub/`, `~/.kimi-hub/`, `~/.opencode-hub/` | Isolated per-CLI client directories (no plaintext keys stored) |
 | `~/.cli-proxy-api/` | Upstream OAuth grants; private to the Mini |
 | `~/.local/share/cliproxyapi-mini/` | Installed binary, helpers, and rotating logs |
-| `~/Library/LaunchAgents/com.vahaah.cliproxyapi-mini.plist` | Per-user launchd service |
-| `~/Library/LaunchAgents/com.vahaah.cliproxyapi-mini.tailscale.plist` | Starts Tailscale at user login |
+| `/Library/LaunchDaemons/com.vahaah.cliproxyapi-mini.plist` | Pre-login system launchd service for the proxy (replaces user `LaunchAgent`) |
+| `/Library/LaunchDaemons/com.vahaah.cliproxyapi-mini.usage-keeper.plist` | Pre-login system launchd service for the usage collector |
+| `/Library/LaunchDaemons/sh.brew.tailscale.plist` | Pre-login Homebrew `tailscaled` system daemon |
 
 Configuration files use mode `0600`; private directories use `0700`. Never commit
 these files or transfer the upstream credential directory to clients. Back

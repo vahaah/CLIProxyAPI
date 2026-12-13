@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import pwd
 import shlex
 import sqlite3
 import subprocess
@@ -85,7 +86,14 @@ def check_usage_tracking(snapshot_path=None, save_path=None, tailscale=False):
     for path in [keeper / ".env", config / "usage-keeper-password"]:
         require(path.stat().st_mode & 0o077 == 0, "Private file permissions")
     agent = home / "Library/LaunchAgents/com.vahaah.cliproxyapi-mini.usage-keeper.plist"
-    service = plistlib.loads(agent.read_bytes())
+    daemon = Path("/Library/LaunchDaemons/com.vahaah.cliproxyapi-mini.usage-keeper.plist")
+    if daemon.exists():
+        service = plistlib.loads(daemon.read_bytes())
+        require(service.get("WorkingDirectory") == str(keeper), "Collector daemon working directory mismatch")
+        require(service.get("UserName") == pwd.getpwuid(os.getuid()).pw_name, "Collector daemon user mismatch")
+        require(not agent.exists(), "Duplicate user LaunchAgent must be removed when system LaunchDaemon is active")
+    else:
+        service = plistlib.loads(agent.read_bytes())
     require(service["RunAtLoad"] and service["KeepAlive"], "Automatic collector startup required")
     require(service["Umask"] == 0o077, "Private service umask required")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

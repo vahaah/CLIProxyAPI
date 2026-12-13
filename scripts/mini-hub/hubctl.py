@@ -6,6 +6,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import secrets
 import shutil
@@ -23,6 +24,7 @@ import urllib.request
 USER_DIR = Path.home()
 CONFIG = USER_DIR / ".config/cliproxyapi-mini"
 STATE = USER_DIR / ".local/share/cliproxyapi-mini"
+SYSTEM_LAUNCH_DIR = Path("/Library/LaunchDaemons")
 LABEL = "com.vahaah.cliproxyapi-mini"
 LOCAL_URL = "http://127.0.0.1:8317"
 
@@ -138,10 +140,36 @@ def load_mcp_servers():
 
 
 def tailscale_binary():
-    for candidate in (shutil.which("tailscale"), "/usr/local/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"):
+    for candidate in (
+        shutil.which("tailscale"),
+        "/opt/homebrew/bin/tailscale",
+        "/usr/local/bin/tailscale",
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+    ):
         if candidate and Path(candidate).exists():
             return candidate
     raise SystemExit("Install Tailscale and sign in on the Mini first.")
+
+
+def service_target(label=LABEL, state_dir=None, system_launch_dir=None, user_launch_dir=None, uid=None):
+    resolved_state = STATE if state_dir is None else Path(state_dir)
+    sys_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
+    sys_plist = sys_dir / (label + ".plist")
+    if sys_plist.exists():
+        try:
+            data = plistlib.loads(sys_plist.read_bytes())
+        except Exception:
+            data = {}
+        if isinstance(data, dict) and data.get("WorkingDirectory") == str(resolved_state):
+            return "system", sys_plist
+    usr_dir = (USER_DIR / "Library/LaunchAgents") if user_launch_dir is None else Path(user_launch_dir)
+    resolved_uid = os.getuid() if uid is None else uid
+    return "gui/" + str(resolved_uid), usr_dir / (label + ".plist")
+
+
+def launchctl_command(arguments, domain):
+    prefix = ["sudo", "launchctl"] if (domain == "system" and os.geteuid() != 0) else ["launchctl"]
+    return [*prefix, *arguments]
 
 
 def request_with_headers(path, key, base=LOCAL_URL, payload=None, method=None, extra_headers=None):
@@ -1157,13 +1185,13 @@ def main():
         subprocess.run(["pbcopy"], input=credentials[key].encode(), check=True)
         print("Copied to clipboard.")
     elif args.action in ("start", "stop", "restart"):
-        domain = "gui/" + str(os.getuid())
+        domain, plist_path = service_target()
         if args.action == "restart":
-            subprocess.run(["launchctl", "kickstart", "-k", domain + "/" + LABEL], check=True)
+            subprocess.run(launchctl_command(["kickstart", "-k", domain + "/" + LABEL], domain), check=True)
         elif args.action == "stop":
-            subprocess.run(["launchctl", "bootout", domain + "/" + LABEL], check=True)
+            subprocess.run(launchctl_command(["bootout", domain + "/" + LABEL], domain), check=True)
         else:
-            subprocess.run(["launchctl", "bootstrap", domain, str(USER_DIR / "Library/LaunchAgents" / (LABEL + ".plist"))], check=True)
+            subprocess.run(launchctl_command(["bootstrap", domain, str(plist_path)], domain), check=True)
     elif args.action == "serve":
         cli = tailscale_binary()
         state = json.loads(subprocess.check_output([cli, "status", "--json"]))

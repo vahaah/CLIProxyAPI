@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "change": "Run proxy, usage collector, and Tailscale as pre-login system LaunchDaemons",
+  "base": "d77631fe102031571a5a34a501718943e95a8150",
+  "scope": [
+    {"path": "**", "obligation": "BOOT-1", "modelRefs": ["MigrateToSystemDaemons", "InstallUpdate"]}
+  ],
+  "domain": {
+    "context": "Boot daemon lifecycle",
+    "glossary": "formal/CONTEXT.md",
+    "aggregate": {"path": "scripts/mini-hub/install.py", "symbol": "install_system_daemon"},
+    "terms": ["BootService", "LaunchDomain", "PowerRecovery"],
+    "invariants": [
+      {"name": "Each service runs in only one launchd domain", "modelRef": "SingleDomainActive"},
+      {"name": "Only one Tailscale variant runs at a time", "modelRef": "TailscaleVariantExclusive"},
+      {"name": "All migrated services start in the system domain before user login after disk unlock", "modelRef": "BootReadyBeforeLogin"}
+    ],
+    "adrs": [{"file": "docs/adr/0005-boot-daemons-for-proxy-and-tailscale.md", "decision": "D1"}],
+    "controls": {"matrix": "formal/boot-daemons-matrix.json", "criteria": ["BOOT-1"]}
+  },
+  "category": {
+    "carrier": {
+      "kind": "artifact",
+      "contract": "Installing or updating the Mini hub in system-daemon mode writes or keeps the /Library/LaunchDaemons plist for user vahaah, removes any conflicting user LaunchAgent plists, and routes lifecycle commands to the active launchd domain."
+    },
+    "objects": [
+      {"name": "BootService", "link": {"path": "scripts/mini-hub/install.py", "symbol": "build_service_plist"}},
+      {"name": "LaunchDomain", "link": {"path": "scripts/mini-hub/hubctl.py", "symbol": "service_target"}}
+    ],
+    "arrows": [
+      {
+        "name": "install_system_daemon",
+        "from": "BootService",
+        "to": "LaunchDomain",
+        "link": {"path": "scripts/mini-hub/install.py", "symbol": "install_system_daemon"},
+        "effects": ["fs-read", "fs-write", "spawn"]
+      },
+      {
+        "name": "service_target",
+        "from": "BootService",
+        "to": "LaunchDomain",
+        "link": {"path": "scripts/mini-hub/hubctl.py", "symbol": "service_target"},
+        "effects": ["fs-read"]
+      }
+    ],
+    "composites": [],
+    "equality": "Compare the generated plist dictionary, removal of conflicting user LaunchAgent files, and launchctl domain arguments.",
+    "laws": [
+      {"law": "id-left", "status": "not_applicable", "reason": "Two independent artifact arrows with no declared composite."},
+      {"law": "id-right", "status": "not_applicable", "reason": "Two independent artifact arrows with no declared composite."},
+      {"law": "assoc", "status": "not_applicable", "reason": "No reassociation of filesystem or launchctl effects is claimed."},
+      {"law": "functor-id", "status": "not_applicable", "reason": "No functor is claimed."},
+      {"law": "functor-comp", "status": "not_applicable", "reason": "No functor is claimed."},
+      {"law": "monad-left", "status": "not_applicable", "reason": "An artifact transformation has no monad contract."},
+      {"law": "monad-right", "status": "not_applicable", "reason": "An artifact transformation has no monad contract."},
+      {"law": "monad-assoc", "status": "not_applicable", "reason": "An artifact transformation has no monad contract."}
+    ],
+    "typedWitness": "scripts/mini-hub/test_mini_hub.py"
+  },
+  "abstraction": {
+    "hides": "Plist serialization, sudo privilege escalation, legacy LaunchAgent removal, and Tailscale CLI path resolution.",
+    "callersKnow": [
+      "install.py without --system-daemon keeps user LaunchAgent behavior until a system daemon matching STATE exists.",
+      "hubctl start, stop, and restart automatically route to system or gui/<uid>.",
+      "FileVault stays enabled and requires disk unlock after a power cut before boot daemons run."
+    ],
+    "deletionTest": "Without system-daemon detection and cleanup in install.py and hubctl.py, the next update would recreate a conflicting user LaunchAgent on port 8317 and hubctl restart would target the wrong launchd domain.",
+    "alternatives": [
+      {"name": "Keep user LaunchAgent jobs", "rejectedBecause": "User agents do not start before GUI login."},
+      {"name": "Configure the host manually without updating scripts", "rejectedBecause": "The next install.py or hubctl run would break or duplicate the service."},
+      {"name": "Disable FileVault with Automatic Login for Tailscale.app", "rejectedBecause": "It removes pre-boot disk encryption protection for hub credentials."}
+    ],
+    "relation": [
+      {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "install_system_daemon"}, "modelAction": "MigrateToSystemDaemons"},
+      {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "main"}, "modelAction": "InstallUpdate"}
+    ],
+    "omitted": [
+      "macOS hardware power-cut auto-boot relies on live pmset settings verified on the Mini.",
+      "Tailscale coordination login, Serve HTTPS certificates, and LAN pre-boot SSH reachability rely on live host checks."
+    ]
+  },
+  "model": {
+    "module": "formal/BootDaemons.tla",
+    "config": "formal/BootDaemons.cfg",
+    "dependencies": [],
+    "bounds": ["Single Mini host transitioning from user agents to system boot daemons across updates, power cuts, FileVault unlock, and user login."],
+    "fairness": [],
+    "invariants": ["SingleDomainActive", "TailscaleVariantExclusive", "BootReadyBeforeLogin"],
+    "properties": []
+  },
+  "negative": {
+    "file": "formal/BootDaemons.tla",
+    "action": "InstallUpdate",
+    "original": "proxy_domain' = \"system\"",
+    "replacement": "proxy_domain' = \"both\"",
+    "defect": "An update recreates the user LaunchAgent while the system LaunchDaemon stays loaded, causing two proxy instances to compete for port 8317.",
+    "expect": {"kind": "invariant", "name": "SingleDomainActive"}
+  },
+  "limits": [
+    "The TLA+ model verifies launchd domain exclusivity and pre-login readiness transitions, not physical power loss or Tailscale network reachability.",
+    "Live host checks verify pmset settings, LaunchDaemons, Tailscale Serve routes, and collector health after migration."
+  ]
+}

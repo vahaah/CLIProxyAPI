@@ -3,6 +3,8 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -561,6 +563,192 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertIn('[mcp_servers.context7]\ncommand = "npx"\nargs = ["-y", "@upstash/context7-mcp"]', fresh)
             self.assertNotIn("https://mcp.context7.com/mcp", fresh)
             self.assertNotIn("do-not-copy", fresh)
+
+    def test_system_daemon_install_writes_prelogin_plist_and_removes_conflicting_user_agents(self):
+        """[control:boot-system-daemon-install]"""
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".config/cliproxyapi-mini"
+            state = home / ".local/share/cliproxyapi-mini"
+            commands = home / ".local/bin"
+            user_agents = home / "Library/LaunchAgents"
+            system_daemons = home / "Library/LaunchDaemons"
+            config.mkdir(parents=True)
+            state.mkdir(parents=True)
+            commands.mkdir(parents=True)
+            user_agents.mkdir(parents=True)
+            system_daemons.mkdir(parents=True)
+            (config / "config.yaml").write_text("existing\n")
+            (config / "secrets.json").write_text(json.dumps({"api_key": "k", "management_key": "m"}))
+            (config / "static").mkdir(parents=True)
+            (config / "static/management.html").write_text("panel")
+            (user_agents / (INSTALLER.LABEL + ".plist")).write_text("legacy proxy agent")
+            (user_agents / (INSTALLER.LABEL + ".tailscale.plist")).write_text("legacy tailscale agent")
+            (system_daemons / "sh.brew.tailscale.plist").write_text("tailscaled daemon")
+
+            executed = []
+
+            def fake_run(cmd, **kwargs):
+                executed.append(cmd)
+                if cmd[0] == "go":
+                    Path(cmd[cmd.index("-o") + 1]).write_bytes(b"proxy-bin")
+                elif cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
+                elif cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 1)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            def fake_check_output(cmd, **kwargs):
+                if cmd[0] == "/usr/bin/xcrun":
+                    return "/sdk\n"
+                if cmd[1] == "describe":
+                    return "v8.1.23\n"
+                return "deadbeef\n"
+
+            with patch.multiple(
+                INSTALLER,
+                USER_DIR=home,
+                CONFIG=config,
+                STATE=state,
+                COMMANDS=commands,
+                SYSTEM_LAUNCH_DIR=system_daemons,
+            ), patch.object(INSTALLER.subprocess, "run", side_effect=fake_run), \
+                    patch.object(INSTALLER.subprocess, "check_output", side_effect=fake_check_output), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["install.py", "--system-daemon"]), \
+                    patch.object(sys, "platform", "darwin"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                INSTALLER.main()
+
+            daemon_plist = system_daemons / (INSTALLER.LABEL + ".plist")
+            self.assertTrue(daemon_plist.exists())
+            parsed = plistlib.loads(daemon_plist.read_bytes())
+            self.assertEqual(parsed["Label"], INSTALLER.LABEL)
+            self.assertTrue(parsed["RunAtLoad"])
+            self.assertTrue(parsed["KeepAlive"])
+            self.assertEqual(parsed["Umask"], 0o077)
+            self.assertEqual(parsed["WorkingDirectory"], str(state))
+            self.assertEqual(parsed["EnvironmentVariables"]["HOME"], str(home))
+            self.assertIn("UserName", parsed)
+            self.assertIn("GroupName", parsed)
+            self.assertFalse((user_agents / (INSTALLER.LABEL + ".plist")).exists())
+            self.assertFalse((user_agents / (INSTALLER.LABEL + ".tailscale.plist")).exists())
+            self.assertIn(["sudo", "launchctl", "enable", "system/" + INSTALLER.LABEL], executed)
+            self.assertIn(["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)], executed)
+
+            with patch.object(INSTALLER.subprocess, "run", side_effect=fake_run), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501):
+                installed_path = INSTALLER.install_system_daemon(parsed, user_agents, system_launch_dir=system_daemons, start=False)
+            self.assertEqual(installed_path, daemon_plist)
+
+    def test_subsequent_install_detects_system_daemon_without_recreating_user_agent(self):
+        """[control:boot-system-daemon-autodetect]"""
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".config/cliproxyapi-mini"
+            state = home / ".local/share/cliproxyapi-mini"
+            commands = home / ".local/bin"
+            user_agents = home / "Library/LaunchAgents"
+            system_daemons = home / "Library/LaunchDaemons"
+            for directory in (config / "static", state / "logs", commands, user_agents, system_daemons):
+                directory.mkdir(parents=True, exist_ok=True)
+            (config / "config.yaml").write_text("existing\n")
+            (config / "secrets.json").write_text(json.dumps({"api_key": "k", "management_key": "m"}))
+            (config / "static/management.html").write_text("panel")
+            (system_daemons / "sh.brew.tailscale.plist").write_text("tailscaled daemon")
+            existing_plist = INSTALLER.build_service_plist(
+                state / "bin/cli-proxy-api",
+                config / "config.yaml",
+                state / "logs",
+                state_dir=state,
+                system_daemon=True,
+                home_dir=home,
+            )
+            daemon_plist = system_daemons / (INSTALLER.LABEL + ".plist")
+            daemon_plist.write_text(plistlib.dumps(existing_plist).decode())
+
+            executed = []
+
+            def fake_run(cmd, **kwargs):
+                executed.append(cmd)
+                if cmd[0] == "go":
+                    Path(cmd[cmd.index("-o") + 1]).write_bytes(b"proxy-bin")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            def fake_check_output(cmd, **kwargs):
+                if cmd[0] == "/usr/bin/xcrun":
+                    return "/sdk\n"
+                if cmd[1] == "describe":
+                    return "v8.1.23\n"
+                return "deadbeef\n"
+
+            with patch.multiple(
+                INSTALLER,
+                USER_DIR=home,
+                CONFIG=config,
+                STATE=state,
+                COMMANDS=commands,
+                SYSTEM_LAUNCH_DIR=system_daemons,
+            ), patch.object(INSTALLER.subprocess, "run", side_effect=fake_run), \
+                    patch.object(INSTALLER.subprocess, "check_output", side_effect=fake_check_output), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["install.py"]), \
+                    patch.object(sys, "platform", "darwin"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                INSTALLER.main()
+
+            self.assertFalse((user_agents / (INSTALLER.LABEL + ".plist")).exists())
+            self.assertFalse((user_agents / (INSTALLER.LABEL + ".tailscale.plist")).exists())
+            self.assertNotIn(["sudo", "install"], [cmd[:2] for cmd in executed])
+            self.assertEqual(executed[-1], ["sudo", "launchctl", "kickstart", "-k", "system/" + INSTALLER.LABEL])
+
+    def test_hubctl_service_commands_target_system_daemon_and_prefer_homebrew_tailscale(self):
+        """[control:boot-hubctl-lifecycle]"""
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".config/cliproxyapi-mini"
+            state = home / ".local/share/cliproxyapi-mini"
+            system_daemons = home / "Library/LaunchDaemons"
+            config.mkdir(parents=True)
+            state.mkdir(parents=True)
+            system_daemons.mkdir(parents=True)
+            (config / "secrets.json").write_text(json.dumps({"api_key": "a", "management_key": "m"}))
+            daemon_plist = system_daemons / (HUBCTL.LABEL + ".plist")
+            daemon_plist.write_text(plistlib.dumps({"Label": HUBCTL.LABEL, "WorkingDirectory": str(state)}).decode())
+
+            commands = []
+
+            def fake_run(cmd, check=False):
+                commands.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=fake_run), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501):
+                self.assertEqual(HUBCTL.service_target(), ("system", daemon_plist))
+                for action in ("restart", "stop", "start"):
+                    with patch.object(sys, "argv", ["hubctl", action]):
+                        HUBCTL.main()
+
+            self.assertEqual(commands, [
+                ["sudo", "launchctl", "kickstart", "-k", "system/" + HUBCTL.LABEL],
+                ["sudo", "launchctl", "bootout", "system/" + HUBCTL.LABEL],
+                ["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)],
+            ])
+
+            daemon_plist.unlink()
+            commands.clear()
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=fake_run), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501):
+                with patch.object(sys, "argv", ["hubctl", "restart"]):
+                    HUBCTL.main()
+            self.assertEqual(commands, [["launchctl", "kickstart", "-k", "gui/501/" + HUBCTL.LABEL]])
+
+            with patch.object(HUBCTL.shutil, "which", return_value=None), \
+                    patch.object(HUBCTL.Path, "exists", autospec=True, side_effect=lambda self: str(self) == "/opt/homebrew/bin/tailscale"):
+                self.assertEqual(HUBCTL.tailscale_binary(), "/opt/homebrew/bin/tailscale")
 
 
 if __name__ == "__main__":

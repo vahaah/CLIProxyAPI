@@ -96,8 +96,9 @@ CPA_REQUEST_LOG_ACCESS_ENABLED=false
 ```
 
 Set `WORK_DIR` to the absolute path of the collector's `data` directory.
-Register `com.vahaah.cliproxyapi-mini.usage-keeper` as a per-user launchd service.
-Use `RunAtLoad`, `KeepAlive`, the private working directory, and umask `0077`.
+Register `com.vahaah.cliproxyapi-mini.usage-keeper` as a `/Library/LaunchDaemons/` system service for user `vahaah`.
+Remove any duplicate user `LaunchAgent`.
+Use `RunAtLoad`, `KeepAlive`, `WorkingDirectory`, `HOME=/Users/vahaah`, and umask `0077`.
 Start the collector before you enable proxy collection.
 Make sure that the collector reports the `subscribe_receiving` state.
 
@@ -122,7 +123,7 @@ The configuration requests a 24-hour backup interval and seven-day retention.
 The collector uses the adjacent `backups` directory.
 Examine the backup logs for scheduled runs.
 Raw usage records have no automatic expiry.
-The user service starts at login and restarts after a crash.
+The system daemon starts before login and restarts after a crash.
 
 Run the deployment checks:
 
@@ -139,7 +140,7 @@ python3 formal/check_usage_tracking.py --save-snapshot ~/.config/cliproxyapi-min
 Restart the collector:
 
 ```sh
-launchctl kickstart -k "gui/$(id -u)/com.vahaah.cliproxyapi-mini.usage-keeper"
+sudo launchctl kickstart -k system/com.vahaah.cliproxyapi-mini.usage-keeper
 ```
 
 Compare the snapshot after the collector becomes ready:
@@ -158,16 +159,16 @@ Disable automatic startup and stop the collector:
 
 ```sh
 tailscale serve --https=8318 off
-launchctl disable "gui/$(id -u)/com.vahaah.cliproxyapi-mini.usage-keeper"
-launchctl bootout "gui/$(id -u)/com.vahaah.cliproxyapi-mini.usage-keeper"
+sudo launchctl disable system/com.vahaah.cliproxyapi-mini.usage-keeper
+sudo launchctl bootout system/com.vahaah.cliproxyapi-mini.usage-keeper
 ```
 
 Retain its data directory to keep existing history.
 To restore the service, use these commands:
 
 ```sh
-launchctl enable "gui/$(id -u)/com.vahaah.cliproxyapi-mini.usage-keeper"
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.vahaah.cliproxyapi-mini.usage-keeper.plist"
+sudo launchctl enable system/com.vahaah.cliproxyapi-mini.usage-keeper
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.vahaah.cliproxyapi-mini.usage-keeper.plist
 ```
 
 Enable proxy collection after the collector becomes ready.
