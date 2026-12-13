@@ -715,6 +715,48 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertFalse(installed)
             self.assertFalse(ts_agent.exists())
 
+    def test_hubctl_handles_prepared_system_daemon_while_user_agent_exists(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".config/cliproxyapi-mini"
+            state = home / ".local/share/cliproxyapi-mini"
+            user_agents = home / "Library/LaunchAgents"
+            system_daemons = home / "Library/LaunchDaemons"
+            for directory in (config, state, user_agents, system_daemons):
+                directory.mkdir(parents=True)
+            (config / "secrets.json").write_text(json.dumps({"api_key": "a", "management_key": "m"}))
+            daemon_plist = system_daemons / (HUBCTL.LABEL + ".plist")
+            daemon_plist.write_text(plistlib.dumps({"Label": HUBCTL.LABEL, "WorkingDirectory": str(state)}).decode())
+            user_plist = user_agents / (HUBCTL.LABEL + ".plist")
+            user_plist.write_text("active user proxy agent")
+
+            commands = []
+
+            def fake_run(cmd, **kwargs):
+                commands.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=fake_run), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501):
+                self.assertEqual(HUBCTL.service_target(), ("gui/501", user_plist))
+                for action in ("restart", "stop"):
+                    with patch.object(sys, "argv", ["hubctl", action]):
+                        HUBCTL.main()
+                self.assertTrue(user_plist.exists())
+                with patch.object(sys, "argv", ["hubctl", "start"]):
+                    HUBCTL.main()
+
+            self.assertFalse(user_plist.exists())
+            self.assertEqual(commands, [
+                ["launchctl", "kickstart", "-k", "gui/501/" + HUBCTL.LABEL],
+                ["launchctl", "bootout", "gui/501/" + HUBCTL.LABEL],
+                ["sudo", "launchctl", "enable", "system/" + HUBCTL.LABEL],
+                ["launchctl", "bootout", "gui/501/" + HUBCTL.LABEL],
+                ["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)],
+            ])
+
     def test_subsequent_install_detects_system_daemon_without_recreating_user_agent(self):
         """[control:boot-system-daemon-autodetect]"""
         with tempfile.TemporaryDirectory() as temporary:

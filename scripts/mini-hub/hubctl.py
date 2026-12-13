@@ -151,7 +151,7 @@ def tailscale_binary():
     raise SystemExit("Install Tailscale and sign in on the Mini first.")
 
 
-def service_target(label=LABEL, state_dir=None, system_launch_dir=None, user_launch_dir=None, uid=None):
+def matching_system_daemon_plist(label=LABEL, state_dir=None, system_launch_dir=None):
     resolved_state = STATE if state_dir is None else Path(state_dir)
     sys_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
     sys_plist = sys_dir / (label + ".plist")
@@ -161,10 +161,20 @@ def service_target(label=LABEL, state_dir=None, system_launch_dir=None, user_lau
         except Exception:
             data = {}
         if isinstance(data, dict) and data.get("WorkingDirectory") == str(resolved_state):
-            return "system", sys_plist
+            return sys_plist
+    return None
+
+
+def service_target(label=LABEL, state_dir=None, system_launch_dir=None, user_launch_dir=None, uid=None):
     usr_dir = (USER_DIR / "Library/LaunchAgents") if user_launch_dir is None else Path(user_launch_dir)
+    usr_plist = usr_dir / (label + ".plist")
     resolved_uid = os.getuid() if uid is None else uid
-    return "gui/" + str(resolved_uid), usr_dir / (label + ".plist")
+    if usr_plist.exists():
+        return "gui/" + str(resolved_uid), usr_plist
+    sys_plist = matching_system_daemon_plist(label=label, state_dir=state_dir, system_launch_dir=system_launch_dir)
+    if sys_plist is not None:
+        return "system", sys_plist
+    return "gui/" + str(resolved_uid), usr_plist
 
 
 def launchctl_command(arguments, domain):
@@ -1191,7 +1201,14 @@ def main():
         elif args.action == "stop":
             subprocess.run(launchctl_command(["bootout", domain + "/" + LABEL], domain), check=True)
         else:
-            subprocess.run(launchctl_command(["bootstrap", domain, str(plist_path)], domain), check=True)
+            prepared_daemon = matching_system_daemon_plist()
+            if domain != "system" and prepared_daemon is not None and plist_path.exists():
+                subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
+                subprocess.run(["launchctl", "bootout", domain + "/" + LABEL], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(launchctl_command(["bootstrap", "system", str(prepared_daemon)], "system"), check=True)
+                plist_path.unlink()
+            else:
+                subprocess.run(launchctl_command(["bootstrap", domain, str(plist_path)], domain), check=True)
     elif args.action == "serve":
         cli = tailscale_binary()
         state = json.loads(subprocess.check_output([cli, "status", "--json"]))
