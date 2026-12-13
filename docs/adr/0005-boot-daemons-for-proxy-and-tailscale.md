@@ -27,12 +27,14 @@ Re-probe `gui/<uid>` after the move of the user plist before writing `/Library/L
 
 ### Formal claim
 
-The finite model tracks installed plist files (`proxy_files`, `ts_agent_file`) separately from loaded jobs (`proxy_loaded`).
+The finite model tracks file presence for proxy plists (`proxy_files`, `ts_agent_file`) separately from loaded proxy jobs (`proxy_loaded`), with `collector_domain` and `ts_daemon` as preconditions.
 It splits handoff into `HandoffStopGui`, `HandoffParkGuiFail`, `HandoffParkGui`, `HandoffWriteSystem`, `HandoffBootstrapRegisteredFail`, `HandoffRollbackRemoveFail`, `HandoffRollbackRemoveSystem`, `HandoffRestoreGui`, `HandoffTsCleanupFail`, `HandoffStartSuccess`, and `PlainUpdateBlocked`.
 `SingleDomainActive` guarantees that `"gui"` and `"system"` never coexist in `proxy_files` or `proxy_loaded`.
 `LoadedHasPlist` guarantees that a loaded proxy job always keeps its auto-load plist on disk for the next boot.
 `BootReadyBeforeLogin` makes sure that a migrated host loads `proxy_loaded = {"system"}` immediately after `FileVault` unlocks, before GUI login.
-The model does not prove power recovery in hardware, SSH reachability over Wi-Fi before boot, or availability of the Tailscale control server.
+
+Python unit tests in `scripts/mini-hub/test_mini_hub.py` check plist key-value contents and Tailscale socket flags, while live host checks confirm all three daemons (`cli-proxy-api`, `cpa-usage-keeper`, and `sh.brew.tailscale`).
+The model does not prove collector or `tailscaled` process launch, power recovery in hardware, pre-boot Wi-Fi SSH, or Tailscale control availability.
 
 ### Category composition
 
@@ -47,13 +49,16 @@ This contract declares two artifact arrows and no composite, functor, or monad.
 `scripts/mini-hub/install.py:install_system_daemon` validates existing plists, stages first and GUI-migrated `--no-start` plists in `STATE`, parks the GUI plist atomically, re-probes `gui/<uid>`, and writes `/Library/LaunchDaemons/com.vahaah.cliproxyapi-mini.plist` as raw bytes.
 `scripts/mini-hub/install.py:main` holds `STATE/.handoff.lock` before shared writes, binary builds, and both system and GUI paths, and rejects absent or mismatched `Label` or `WorkingDirectory` fields.
 It inspects launchd plist paths with `os.lstat`, and treats only `FileNotFoundError`, codes `113` and `3` from `launchctl print`, and `gui/` code `112` as absent.
-In `rollback_system_handoff`, it probes `system/` absence before removal, restores the parked GUI plist, and reloads a stopped user agent.
+In `rollback_system_handoff`, it always probes `system/` absence before plist removal (`remove_plist`), GUI restore, or GUI reload.
 `scripts/mini-hub/install.py:install_tailscale_login` recognizes `sh.brew.tailscale`, `homebrew.mxcl.tailscale`, and `com.tailscale.tailscaled`, and removes the legacy `Tailscale.app` login agent when `start` is true.
 
 `scripts/mini-hub/hubctl.py:service_target` uses `os.lstat`, propagates plist read, parse, and field errors, and keeps `stop` and `restart` on `gui/<uid>` while a user agent plist exists.
-`hubctl start` acquires `STATE/.handoff.lock`, re-probes `gui/<uid>` after the move of the user plist, and copies validated staged plists as raw bytes.
+`hubctl start` acquires `STATE/.handoff.lock`, stops any active GUI agent before system launch, and re-probes `gui/<uid>` after the user plist move.
+It copies validated staged plists as raw bytes.
+
+On a system-domain retry, when staged and installed plists do not match, it stops any old job and installs the staged bytes first.
 It then runs the rollback-guarded handoff and retries Tailscale cleanup without duplicate `bootstrap`.
-`tailscale_binary` selects `/opt/homebrew/bin/tailscale` before `PATH` shims.
+`tailscale_binary` selects `/opt/homebrew/bin/tailscale` and `/usr/local/bin/tailscale` before `PATH` shims, and `tailscale_command` adds `--socket=/var/run/tailscaled.socket` when a system daemon plist for Tailscale exists.
 `formal/check_usage_tracking.py:check_usage_tracking` uses `os.lstat` to validate `/Library/LaunchDaemons/com.vahaah.cliproxyapi-mini.usage-keeper.plist` when installed and rejects a duplicate user agent.
 
 ### Verification

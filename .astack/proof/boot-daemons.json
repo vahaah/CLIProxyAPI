@@ -11,9 +11,9 @@
     "aggregate": {"path": "scripts/mini-hub/install.py", "symbol": "install_system_daemon"},
     "terms": ["BootService", "LaunchDomain", "PowerRecovery"],
     "invariants": [
-      {"name": "Each service runs in only one launchd domain across both files on disk and loaded jobs", "modelRef": "SingleDomainActive"},
+      {"name": "The proxy runs in only one launchd domain across both files on disk and loaded jobs, and the collector tracks one domain", "modelRef": "SingleDomainActive"},
       {"name": "Every loaded proxy job keeps its auto-load plist on disk for the next boot", "modelRef": "LoadedHasPlist"},
-      {"name": "All migrated services load in the system domain after disk unlock before user login", "modelRef": "BootReadyBeforeLogin"}
+      {"name": "A migrated host loads the proxy in the system domain after disk unlock before user login", "modelRef": "BootReadyBeforeLogin"}
     ],
     "adrs": [{"file": "docs/adr/0005-boot-daemons-for-proxy-and-tailscale.md", "decision": "D1"}],
     "controls": {"matrix": "formal/boot-daemons-matrix.json", "criteria": ["BOOT-1"]}
@@ -21,7 +21,7 @@
   "category": {
     "carrier": {
       "kind": "artifact",
-      "contract": "Installing or updating the Mini hub acquires STATE/.handoff.lock before shared file or binary writes, validates existing plists for Label and WorkingDirectory, stages first and GUI-migrated --no-start plists in STATE, parks the GUI plist atomically inside the rollback boundary, re-probes GUI absence before writing /Library/LaunchDaemons as raw bytes, probes system job absence before rollback removal, restores and reloads GUI only when system is absent, and retries pending Tailscale cleanup cleanly."
+      "contract": "Installing or updating the Mini hub acquires STATE/.handoff.lock before shared file or binary writes, validates existing plists for Label and WorkingDirectory, stages first and GUI-migrated --no-start plists in STATE, parks the GUI plist atomically inside the rollback boundary, re-probes GUI absence before writing /Library/LaunchDaemons as raw bytes, applies differing staged daemon bytes on system start retry, always probes system job absence before rollback removal, GUI restore, or GUI reload, selects /var/run/tailscaled.socket for system Tailscale Serve, and retries pending Tailscale cleanup cleanly."
     },
     "objects": [
       {"name": "BootService", "link": {"path": "scripts/mini-hub/install.py", "symbol": "build_service_plist"}},
@@ -44,7 +44,7 @@
       }
     ],
     "composites": [],
-    "equality": "Compare staged and installed plist dictionaries, parked backup preservation on failure, removal of legacy agents on success, and launchctl domain arguments.",
+    "equality": "In the Python witness suite, compare staged and installed plist dictionaries, parked backup preservation on failure, removal of legacy agents on success, launchctl domain arguments, and Tailscale socket flags; TLA+ abstracts plists to file presence and loaded proxy domains.",
     "laws": [
       {"law": "id-left", "status": "not_applicable", "reason": "Two independent artifact arrows with no declared composite."},
       {"law": "id-right", "status": "not_applicable", "reason": "Two independent artifact arrows with no declared composite."},
@@ -58,7 +58,7 @@
     "typedWitness": "scripts/mini-hub/test_mini_hub.py"
   },
   "abstraction": {
-    "hides": "Plist staging, GUI plist parking, sudo privilege escalation, fail-closed plist and launchctl checks, rollback error chaining, retryable legacy Tailscale cleanup, and Tailscale CLI path precedence.",
+    "hides": "Plist staging, GUI plist parking, sudo privilege escalation, fail-closed plist and launchctl checks, rollback system probes and error chaining, staged retry updates, retryable legacy Tailscale cleanup, and Tailscale CLI path and socket selection.",
     "callersKnow": [
       "install.py without --system-daemon keeps user LaunchAgent behavior until a system daemon or staged plist matching STATE exists.",
       "hubctl stop and restart target gui/<uid> while a user agent plist remains, and hubctl start completes parked-GUI handoff and retryable Tailscale cleanup.",
@@ -84,6 +84,8 @@
       {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "main"}, "modelAction": "InstallUpdate"}
     ],
     "omitted": [
+      "TLA+ checks pre-login startup of the loaded proxy job and abstracts plists to file presence; plist key-value equality and binary plist bytes are verified by scripts/mini-hub/test_mini_hub.py.",
+      "Usage collector and Homebrew tailscaled daemon runtime startup are verified by live host checks and formal/check_usage_tracking.py --tailscale.",
       "macOS hardware power-cut auto-boot relies on live pmset settings verified on the Mini.",
       "Tailscale coordination login, Serve HTTPS certificates, and LAN pre-boot SSH reachability rely on live host checks."
     ]
@@ -92,7 +94,7 @@
     "module": "formal/BootDaemons.tla",
     "config": "formal/BootDaemons.cfg",
     "dependencies": [],
-    "bounds": ["Single Mini host tracking installed plist files separately from loaded jobs across staged preparation, park failures, multi-step GUI parking and system write, split rollback removal and GUI restore, interruption between writes, retryable Tailscale cleanup, updates, power cuts, FileVault unlock, and user login."],
+    "bounds": ["Single Mini host tracking proxy plist file presence separately from loaded proxy jobs, with collector domain and Tailscale daemon flags as preconditions, across staged preparation, park failures, multi-step GUI parking and system write, split rollback removal and GUI restore, interruption between writes, retryable Tailscale cleanup, updates, power cuts, FileVault unlock, and user login."],
     "fairness": [],
     "invariants": ["SingleDomainActive", "LoadedHasPlist", "BootReadyBeforeLogin"],
     "properties": []
@@ -172,7 +174,7 @@
     }
   ],
   "limits": [
-    "The TLA+ model verifies launchd file and loaded-job exclusivity across staged preparation, multi-step handoff writes, power cuts between writes, failed handoffs, retries, and updates, not physical power loss or Tailscale network reachability.",
-    "Live host checks verify pmset settings, LaunchDaemons, Tailscale Serve routes, and collector health after migration."
+    "The TLA+ model verifies proxy file and loaded-job exclusivity plus pre-login proxy startup across staged preparation, multi-step handoff writes, power cuts between writes, failed handoffs, retries, and updates, while scripts/mini-hub/test_mini_hub.py verifies plist dictionary contents and socket flags.",
+    "Live host checks verify pmset settings, all three system LaunchDaemons (proxy, collector, and tailscaled), Tailscale Serve routes, and collector health after migration."
   ]
 }
