@@ -553,8 +553,8 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
     target_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
     plist_path = target_dir / (LABEL + ".plist")
     write_system_plist(plist_path, plistlib.dumps(service).decode())
-    remove_user_agent(user_launch_dir, LABEL)
     if start:
+        remove_user_agent(user_launch_dir, LABEL)
         prefix = launchctl_prefix("system")
         subprocess.run([*prefix, "enable", "system/" + LABEL], check=True)
         registered = subprocess.run([*prefix, "print", "system/" + LABEL], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
@@ -568,7 +568,8 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
 def install_tailscale_login(launch_dir, logs, start=True, system_launch_dir=None):
     label = LABEL + ".tailscale"
     if has_tailscale_system_daemon(system_launch_dir):
-        remove_user_agent(launch_dir, label)
+        if start:
+            remove_user_agent(launch_dir, label)
         return False
     tailscale_app = Path("/Applications/Tailscale.app")
     if not tailscale_app.exists():

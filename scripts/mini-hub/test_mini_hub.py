@@ -641,6 +641,62 @@ class MiniHubHelpersTest(unittest.TestCase):
                 installed_path = INSTALLER.install_system_daemon(parsed, user_agents, system_launch_dir=system_daemons, start=False)
             self.assertEqual(installed_path, daemon_plist)
 
+    def test_system_daemon_no_start_preserves_running_user_agents(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".config/cliproxyapi-mini"
+            state = home / ".local/share/cliproxyapi-mini"
+            commands = home / ".local/bin"
+            user_agents = home / "Library/LaunchAgents"
+            system_daemons = home / "Library/LaunchDaemons"
+            for directory in (config / "static", state, commands, user_agents, system_daemons):
+                directory.mkdir(parents=True, exist_ok=True)
+            (config / "config.yaml").write_text("existing\n")
+            (config / "secrets.json").write_text(json.dumps({"api_key": "k", "management_key": "m"}))
+            (config / "static/management.html").write_text("panel")
+            proxy_agent = user_agents / (INSTALLER.LABEL + ".plist")
+            proxy_agent.write_text("active user proxy agent")
+            ts_agent = user_agents / (INSTALLER.LABEL + ".tailscale.plist")
+            ts_agent.write_text("active user tailscale agent")
+            (system_daemons / "sh.brew.tailscale.plist").write_text("tailscaled daemon")
+
+            executed = []
+
+            def fake_run(cmd, **kwargs):
+                executed.append(cmd)
+                if cmd[0] == "go":
+                    Path(cmd[cmd.index("-o") + 1]).write_bytes(b"proxy-bin")
+                elif cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
+                return subprocess.CompletedProcess(cmd, 0)
+
+            def fake_check_output(cmd, **kwargs):
+                if cmd[0] == "/usr/bin/xcrun":
+                    return "/sdk\n"
+                if cmd[1] == "describe":
+                    return "v8.1.23\n"
+                return "deadbeef\n"
+
+            with patch.multiple(
+                INSTALLER,
+                USER_DIR=home,
+                CONFIG=config,
+                STATE=state,
+                COMMANDS=commands,
+                SYSTEM_LAUNCH_DIR=system_daemons,
+            ), patch.object(INSTALLER.subprocess, "run", side_effect=fake_run), \
+                    patch.object(INSTALLER.subprocess, "check_output", side_effect=fake_check_output), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["install.py", "--system-daemon", "--no-start"]), \
+                    patch.object(sys, "platform", "darwin"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                INSTALLER.main()
+
+            self.assertTrue((system_daemons / (INSTALLER.LABEL + ".plist")).exists())
+            self.assertTrue(proxy_agent.exists())
+            self.assertTrue(ts_agent.exists())
+            self.assertFalse(any("launchctl" in cmd for cmd in executed), executed)
+
     def test_subsequent_install_detects_system_daemon_without_recreating_user_agent(self):
         """[control:boot-system-daemon-autodetect]"""
         with tempfile.TemporaryDirectory() as temporary:
