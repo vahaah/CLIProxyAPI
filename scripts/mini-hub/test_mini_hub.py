@@ -2081,6 +2081,79 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertIn(["sudo", "launchctl", "bootout", "system/" + HUBCTL.LABEL], reload_commands)
             self.assertIn(["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)], reload_commands)
 
+            user_plist.write_text("active user proxy agent")
+            daemon_plist.unlink()
+            if backup_plist.exists():
+                backup_plist.unlink()
+            if staged_plist.exists():
+                staged_plist.unlink()
+            INSTALLER.install_system_daemon(old_service, user_agents, system_launch_dir=system_daemons, start=False, state_dir=state)
+            self.assertTrue(staged_plist.exists())
+            gui_loaded = True
+            system_loaded = False
+
+            def cut_before_enable_run(cmd, **kwargs):
+                nonlocal gui_loaded
+                if cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["bootout", "gui/501/" + HUBCTL.LABEL]:
+                    gui_loaded = False
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "gui/501/" + HUBCTL.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
+                if "enable" in cmd:
+                    raise KeyboardInterrupt("cut before enable")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=cut_before_enable_run), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["hubctl", "start"]):
+                with self.assertRaises(KeyboardInterrupt):
+                    HUBCTL.main()
+            self.assertFalse(user_plist.exists())
+            self.assertTrue(daemon_plist.exists())
+            self.assertTrue(staged_plist.exists())
+            self.assertEqual(plistlib.loads(daemon_plist.read_bytes())["KeepAlive"], False)
+
+            with patch.object(INSTALLER.subprocess, "run", side_effect=loaded_staged_run), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501):
+                INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=False, state_dir=state)
+            self.assertEqual(plistlib.loads(staged_plist.read_bytes())["KeepAlive"], True)
+
+            reload_commands.clear()
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=loaded_staged_run), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["hubctl", "start"]):
+                HUBCTL.main()
+            self.assertEqual(plistlib.loads(daemon_plist.read_bytes())["KeepAlive"], True)
+            self.assertFalse(staged_plist.exists())
+            self.assertFalse(backup_plist.exists())
+            self.assertTrue(system_loaded)
+
+            daemon_plist.write_bytes(plistlib.dumps(old_service))
+            system_loaded = True
+            with patch.object(INSTALLER.subprocess, "run", side_effect=loaded_staged_run), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501):
+                INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=False, state_dir=state)
+            self.assertTrue(staged_plist.exists())
+            self.assertEqual(plistlib.loads(daemon_plist.read_bytes())["KeepAlive"], False)
+            reload_commands.clear()
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=loaded_staged_run), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["hubctl", "start"]):
+                HUBCTL.main()
+            self.assertEqual(plistlib.loads(daemon_plist.read_bytes())["KeepAlive"], True)
+            self.assertFalse(staged_plist.exists())
+            self.assertIn(["sudo", "launchctl", "bootout", "system/" + HUBCTL.LABEL], reload_commands)
+            self.assertIn(["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)], reload_commands)
+
     def test_gui_login_before_park_aborts_handoff_and_restores_user_plist(self):
         """[control:boot-login-race]"""
         with tempfile.TemporaryDirectory() as temporary:
