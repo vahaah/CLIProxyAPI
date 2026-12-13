@@ -1474,6 +1474,10 @@ def main():
                             raise RuntimeError(f"GUI service {gui_target} became active before system write")
                         gui_state = "absent"
                         if staged_daemon is not None:
+                            if existed_before and load_plist_dict(target_daemon) != load_plist_dict(staged_daemon) and is_service_loaded("system/" + LABEL, "system"):
+                                subprocess.run(launchctl_command(["bootout", "system/" + LABEL], "system"), check=True)
+                                if is_service_loaded("system/" + LABEL, "system"):
+                                    raise RuntimeError(f"System service system/{LABEL} remained active before staged update")
                             prepared_daemon = install_staged_system_plist(staged_daemon)
                     except (OSError, RuntimeError, subprocess.CalledProcessError) as write_error:
                         rollback_system_handoff(

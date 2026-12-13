@@ -2525,6 +2525,73 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertNotIn(["sudo", "install"], [cmd[:2] for cmd in executed])
             self.assertEqual(executed[-1], ["sudo", "launchctl", "kickstart", "-k", "system/" + INSTALLER.LABEL])
 
+            stale_plist = dict(existing_plist, ProgramArguments=["/old/bin/cli-proxy-api", "-config", str(config / "config.yaml")])
+            daemon_plist.write_text(plistlib.dumps(stale_plist).decode())
+            executed.clear()
+            system_loaded = True
+
+            def reload_changed_run(cmd, **kwargs):
+                nonlocal system_loaded
+                executed.append(cmd)
+                if cmd[0] == "go":
+                    Path(cmd[cmd.index("-o") + 1]).write_bytes(b"proxy-bin")
+                elif cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
+                elif len(cmd) >= 2 and cmd[-2] == "print" and cmd[-1].startswith("gui/"):
+                    return subprocess.CompletedProcess(cmd, 113)
+                elif cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 0 if system_loaded else 113)
+                elif cmd[-2:] == ["bootout", "system/" + INSTALLER.LABEL]:
+                    system_loaded = False
+                elif "bootstrap" in cmd and "system" in cmd:
+                    system_loaded = True
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.multiple(
+                INSTALLER,
+                USER_DIR=home,
+                CONFIG=config,
+                STATE=state,
+                COMMANDS=commands,
+                SYSTEM_LAUNCH_DIR=system_daemons,
+            ), patch.object(INSTALLER.subprocess, "run", side_effect=reload_changed_run), \
+                    patch.object(INSTALLER.subprocess, "check_output", side_effect=fake_check_output), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["install.py"]), \
+                    patch.object(sys, "platform", "darwin"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                INSTALLER.main()
+
+            self.assertEqual(plistlib.loads(daemon_plist.read_bytes()), existing_plist)
+            bootout_cmd = ["sudo", "launchctl", "bootout", "system/" + INSTALLER.LABEL]
+            bootstrap_cmd = ["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)]
+            self.assertIn(bootout_cmd, executed)
+            self.assertIn(bootstrap_cmd, executed)
+            install_idx = next(i for i, cmd in enumerate(executed) if cmd[:2] == ["sudo", "install"])
+            self.assertLess(executed.index(bootout_cmd), install_idx)
+            self.assertLess(install_idx, executed.index(bootstrap_cmd))
+            self.assertNotIn(["sudo", "launchctl", "kickstart", "-k", "system/" + INSTALLER.LABEL], executed)
+
+            (user_agents / (HUBCTL.LABEL + ".plist")).write_text("active user proxy agent")
+            daemon_plist.write_text(plistlib.dumps(stale_plist).decode())
+            staged_plist = state / HUBCTL.STAGED_SYSTEM_PLIST_NAME
+            staged_plist.write_text(plistlib.dumps(existing_plist).decode())
+            executed.clear()
+            system_loaded = True
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=reload_changed_run), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["hubctl", "start"]):
+                HUBCTL.main()
+            self.assertEqual(plistlib.loads(daemon_plist.read_bytes()), existing_plist)
+            self.assertIn(bootout_cmd, executed)
+            self.assertIn(bootstrap_cmd, executed)
+            install_idx = next(i for i, cmd in enumerate(executed) if cmd[:2] == ["sudo", "install"])
+            self.assertLess(executed.index(bootout_cmd), install_idx)
+            self.assertLess(install_idx, executed.index(bootstrap_cmd))
+            self.assertNotIn(["sudo", "launchctl", "kickstart", "-k", "system/" + HUBCTL.LABEL], executed)
+
     def test_hubctl_service_commands_target_system_daemon_and_prefer_homebrew_tailscale(self):
         """[control:boot-hubctl-lifecycle]"""
         with tempfile.TemporaryDirectory() as temporary:

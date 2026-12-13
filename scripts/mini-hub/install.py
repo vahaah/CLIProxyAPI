@@ -759,7 +759,9 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
             private_write(staged_plist, plist_text, mode=0o600)
             return staged_plist
         existed_before = existing_system is not None
+        plist_changed = existed_before and existing_system != service
         staged_existed_before = existing_staged is not None
+        prefix = launchctl_prefix("system")
         path_exists_strict(user_plist)
         if not existed_before:
             private_write(staged_plist, plist_text, mode=0o600)
@@ -778,6 +780,10 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
                 gui_state = "active"
                 raise RuntimeError(f"GUI service {gui_target} became active before system write")
             gui_state = "absent"
+            if plist_changed and is_service_loaded("system/" + LABEL, prefix=prefix):
+                subprocess.run([*prefix, "bootout", "system/" + LABEL], check=True)
+                if is_service_loaded("system/" + LABEL, prefix=prefix):
+                    raise RuntimeError(f"System service system/{LABEL} remained active before plist update")
             write_system_plist(plist_path, plist_text)
         except (OSError, RuntimeError, subprocess.CalledProcessError) as write_error:
             rolled_back = rollback_system_handoff(
@@ -788,12 +794,11 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
                 existed_before=existed_before,
                 stopped_user=stopped_user and gui_state == "absent",
                 remove_plist=False,
-                prefix=launchctl_prefix("system"),
+                prefix=prefix,
             )
             if rolled_back and not staged_existed_before and path_exists_strict(staged_plist):
                 staged_plist.unlink()
             raise
-        prefix = launchctl_prefix("system")
         try:
             subprocess.run([*prefix, "enable", "system/" + LABEL], check=True)
             if is_service_loaded("system/" + LABEL, prefix=prefix):
