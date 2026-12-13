@@ -1406,6 +1406,60 @@ class MiniHubHelpersTest(unittest.TestCase):
             finally:
                 daemon_plist.chmod(0o644)
 
+            user_plist = user_agents / (INSTALLER.LABEL + ".plist")
+            backup_plist = state / INSTALLER.BACKUP_USER_PLIST_NAME
+            (system_daemons / "sh.brew.tailscale.plist").write_text("tailscaled daemon")
+
+            def build_only_run(cmd, **kwargs):
+                executed.append(cmd)
+                if cmd[0] == "go":
+                    Path(cmd[cmd.index("-o") + 1]).write_bytes(b"proxy-bin")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            def fake_check_output(cmd, **kwargs):
+                if cmd[0] == "/usr/bin/xcrun":
+                    return "/sdk\n"
+                if cmd[1] == "describe":
+                    return "v8.1.23\n"
+                return "deadbeef\n"
+
+            for payload, expected_error, chmod_zero in (
+                ('<?xml version="1.0"?><plist><broken', xml.parsers.expat.ExpatError, False),
+                ("not valid xml", plistlib.InvalidFileException, False),
+                (plistlib.dumps({"Label": INSTALLER.LABEL, "WorkingDirectory": str(state)}).decode(), PermissionError, True),
+            ):
+                user_plist.write_text("active user proxy agent")
+                if backup_plist.exists():
+                    backup_plist.unlink()
+                daemon_plist.chmod(0o644)
+                daemon_plist.write_text(payload)
+                executed = []
+                if chmod_zero:
+                    daemon_plist.chmod(0o000)
+                try:
+                    with patch.multiple(
+                        INSTALLER,
+                        USER_DIR=home,
+                        CONFIG=config,
+                        STATE=state,
+                        COMMANDS=commands,
+                        SYSTEM_LAUNCH_DIR=system_daemons,
+                    ), patch.object(INSTALLER.subprocess, "run", side_effect=build_only_run), \
+                            patch.object(INSTALLER.subprocess, "check_output", side_effect=fake_check_output), \
+                            patch.object(INSTALLER.os, "getuid", return_value=501), \
+                            patch.object(INSTALLER.os, "geteuid", return_value=501), \
+                            patch.object(sys, "argv", ["install.py", "--system-daemon"]), \
+                            patch.object(sys, "platform", "darwin"), \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        with self.assertRaises(expected_error):
+                            INSTALLER.main()
+                    self.assertTrue(user_plist.exists())
+                    self.assertFalse(backup_plist.exists())
+                    self.assertFalse(any("bootout" in cmd or "install" in cmd for cmd in executed), executed)
+                finally:
+                    daemon_plist.chmod(0o644)
+                self.assertEqual(daemon_plist.read_text(), payload)
+
     def test_interrupted_handoff_before_enable_never_leaves_both_autoload_plists(self):
         """[control:boot-interrupted-handoff]"""
         with tempfile.TemporaryDirectory() as temporary:

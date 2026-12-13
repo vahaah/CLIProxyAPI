@@ -733,13 +733,14 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
     backup_plist = resolved_state / BACKUP_USER_PLIST_NAME
     plist_text = plistlib.dumps(service).decode()
     with handoff_lock(resolved_state):
+        existing_system = load_plist_dict(plist_path)
         if not start and path_exists_strict(user_plist):
             private_write(staged_plist, plist_text, mode=0o600)
             return staged_plist
         if not start:
             write_system_plist(plist_path, plist_text)
             return plist_path
-        existed_before = path_exists_strict(plist_path)
+        existed_before = existing_system is not None
         path_exists_strict(user_plist)
         stopped_user = stop_user_agent(LABEL)
         try:
@@ -903,11 +904,9 @@ def main():
     launch_dir = USER_DIR / "Library/LaunchAgents"
     launch_dir.mkdir(parents=True, exist_ok=True)
     staged_system_plist = STATE / STAGED_SYSTEM_PLIST_NAME
-    use_system_daemon = (
-        args.system_daemon
-        or is_system_daemon_for_state(SYSTEM_LAUNCH_DIR / (LABEL + ".plist"), STATE)
-        or is_system_daemon_for_state(staged_system_plist, STATE)
-    )
+    existing_system_daemon = is_system_daemon_for_state(SYSTEM_LAUNCH_DIR / (LABEL + ".plist"), STATE)
+    existing_staged_daemon = is_system_daemon_for_state(staged_system_plist, STATE)
+    use_system_daemon = args.system_daemon or existing_system_daemon or existing_staged_daemon
     service = build_service_plist(binary, config_path, logs, state_dir=STATE, system_daemon=use_system_daemon, home_dir=USER_DIR)
     install_tailscale_login(launch_dir, logs, start=not args.no_start)
     if use_system_daemon:
