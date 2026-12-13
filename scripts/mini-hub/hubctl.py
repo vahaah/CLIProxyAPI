@@ -19,6 +19,7 @@ except ImportError:
     tomllib = None
 import urllib.error
 import urllib.request
+import xml.parsers.expat
 
 
 USER_DIR = Path.home()
@@ -1422,7 +1423,15 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         main()
-    except (OSError, ValueError, RuntimeError, urllib.error.URLError, subprocess.CalledProcessError) as error:
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        plistlib.InvalidFileException,
+        xml.parsers.expat.ExpatError,
+        urllib.error.URLError,
+        subprocess.CalledProcessError,
+    ) as error:
         # HTTPError.__str__ contains only the status, never request headers.
         print("hubctl:", error, file=sys.stderr)
         raise SystemExit(1)

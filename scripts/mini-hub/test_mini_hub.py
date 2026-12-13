@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import xml.parsers.expat
 
 
 ROOT = Path(__file__).resolve().parent
@@ -1027,11 +1028,27 @@ class MiniHubHelpersTest(unittest.TestCase):
                 COMMANDS=commands,
                 SYSTEM_LAUNCH_DIR=system_daemons,
             ):
-                with self.assertRaises(Exception):
+                with self.assertRaises(plistlib.InvalidFileException):
                     INSTALLER.is_system_daemon_for_state(daemon_plist, state)
 
             with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons):
-                with self.assertRaises(Exception):
+                with self.assertRaises(plistlib.InvalidFileException):
+                    HUBCTL.service_target()
+
+            daemon_plist.write_text('<?xml version="1.0"?><plist><broken')
+            with patch.multiple(
+                INSTALLER,
+                USER_DIR=home,
+                CONFIG=config,
+                STATE=state,
+                COMMANDS=commands,
+                SYSTEM_LAUNCH_DIR=system_daemons,
+            ):
+                with self.assertRaises(xml.parsers.expat.ExpatError):
+                    INSTALLER.is_system_daemon_for_state(daemon_plist, state)
+
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons):
+                with self.assertRaises(xml.parsers.expat.ExpatError):
                     HUBCTL.service_target()
 
             daemon_plist.write_text(plistlib.dumps({"Label": INSTALLER.LABEL, "WorkingDirectory": str(state)}).decode())
