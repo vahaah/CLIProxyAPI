@@ -2,7 +2,9 @@
 """Install the native Mini hub, helper updates, or an exported client without sudo."""
 
 import argparse
+import contextlib
 from datetime import datetime, timezone
+import fcntl
 import grp
 import hashlib
 import json
@@ -32,6 +34,7 @@ SYSTEM_LAUNCH_DIR = Path("/Library/LaunchDaemons")
 LABEL = "com.vahaah.cliproxyapi-mini"
 STAGED_SYSTEM_PLIST_NAME = LABEL + ".system-daemon.plist"
 BACKUP_USER_PLIST_NAME = LABEL + ".user-agent.backup.plist"
+HANDOFF_LOCK_NAME = ".handoff.lock"
 TAILSCALED_DAEMON_LABELS = ("sh.brew.tailscale", "homebrew.mxcl.tailscale", "com.tailscale.tailscaled")
 LAUNCHCTL_ABSENT_CODES = (113, 3)
 LAUNCHCTL_NO_GUI_DOMAIN_CODE = 112
@@ -615,6 +618,86 @@ def restore_user_plist(user_plist, backup_plist):
         user_plist.chmod(0o600)
 
 
+@contextlib.contextmanager
+def handoff_lock(state_dir):
+    lock_dir = Path(state_dir)
+    lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock_path = lock_dir / HANDOFF_LOCK_NAME
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError(f"Another Mini hub handoff is already in progress: {lock_path}") from error
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def rollback_system_handoff(
+    cause,
+    plist_path,
+    user_plist,
+    backup_plist,
+    *,
+    existed_before,
+    parked,
+    stopped_user,
+    check_system_loaded,
+    prefix=("launchctl",),
+):
+    if existed_before:
+        return
+    if check_system_loaded:
+        try:
+            system_loaded = is_service_loaded("system/" + LABEL, prefix=prefix)
+        except (OSError, subprocess.CalledProcessError) as probe_error:
+            raise RuntimeError(
+                f"Incomplete rollback: cannot verify absence of system/{LABEL} ({probe_error}) after launchd error ({cause})"
+            ) from cause
+        if system_loaded:
+            raise RuntimeError(
+                f"Incomplete rollback: system/{LABEL} is still loaded after launchd error ({cause})"
+            ) from cause
+        try:
+            remove_system_plist(plist_path)
+        except (OSError, subprocess.CalledProcessError) as rollback_error:
+            raise RuntimeError(
+                f"Incomplete rollback: failed to remove {plist_path} ({rollback_error}) after launchd error ({cause})"
+            ) from cause
+    try:
+        still_present = path_exists_strict(plist_path)
+    except OSError as check_error:
+        raise RuntimeError(
+            f"Incomplete rollback: cannot verify absence of {plist_path} ({check_error}) after handoff error ({cause})"
+        ) from cause
+    if still_present:
+        if check_system_loaded:
+            raise RuntimeError(
+                f"Incomplete rollback: {plist_path} still exists after removal following launchd error ({cause})"
+            ) from cause
+        return
+    if parked:
+        try:
+            restore_user_plist(user_plist, backup_plist)
+        except OSError as restore_error:
+            raise RuntimeError(
+                f"Incomplete rollback: failed to restore {user_plist} ({restore_error}) after handoff error ({cause})"
+            ) from cause
+    if stopped_user:
+        try:
+            if path_exists_strict(user_plist):
+                reload_user_agent(user_plist)
+        except (OSError, subprocess.CalledProcessError) as reload_error:
+            raise RuntimeError(
+                f"Incomplete rollback: failed to reload {user_plist} ({reload_error}) after handoff error ({cause})"
+            ) from cause
+
+
 def install_system_daemon(service, user_launch_dir, system_launch_dir=None, start=True, state_dir=None):
     target_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
     resolved_state = STATE if state_dir is None else Path(state_dir)
@@ -623,79 +706,56 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
     staged_plist = resolved_state / STAGED_SYSTEM_PLIST_NAME
     backup_plist = resolved_state / BACKUP_USER_PLIST_NAME
     plist_text = plistlib.dumps(service).decode()
-    if not start and path_exists_strict(user_plist):
-        private_write(staged_plist, plist_text, mode=0o600)
-        return staged_plist
-    if not start:
-        write_system_plist(plist_path, plist_text)
+    with handoff_lock(resolved_state):
+        if not start and path_exists_strict(user_plist):
+            private_write(staged_plist, plist_text, mode=0o600)
+            return staged_plist
+        if not start:
+            write_system_plist(plist_path, plist_text)
+            return plist_path
+        existed_before = path_exists_strict(plist_path)
+        path_exists_strict(user_plist)
+        stopped_user = stop_user_agent(LABEL)
+        parked = park_user_plist(user_plist, backup_plist)
+        try:
+            write_system_plist(plist_path, plist_text)
+        except (OSError, subprocess.CalledProcessError) as write_error:
+            rollback_system_handoff(
+                write_error,
+                plist_path,
+                user_plist,
+                backup_plist,
+                existed_before=existed_before,
+                parked=parked,
+                stopped_user=stopped_user,
+                check_system_loaded=False,
+            )
+            raise
+        prefix = launchctl_prefix("system")
+        try:
+            subprocess.run([*prefix, "enable", "system/" + LABEL], check=True)
+            if is_service_loaded("system/" + LABEL, prefix=prefix):
+                subprocess.run([*prefix, "kickstart", "-k", "system/" + LABEL], check=True)
+            else:
+                subprocess.run([*prefix, "bootstrap", "system", str(plist_path)], check=True)
+        except (OSError, subprocess.CalledProcessError) as start_error:
+            rollback_system_handoff(
+                start_error,
+                plist_path,
+                user_plist,
+                backup_plist,
+                existed_before=existed_before,
+                parked=parked,
+                stopped_user=stopped_user,
+                check_system_loaded=True,
+                prefix=prefix,
+            )
+            raise
+        if path_exists_strict(backup_plist):
+            backup_plist.unlink()
+        if path_exists_strict(staged_plist):
+            staged_plist.unlink()
         return plist_path
-    existed_before = path_exists_strict(plist_path)
-    path_exists_strict(user_plist)
-    stopped_user = stop_user_agent(LABEL)
-    parked = park_user_plist(user_plist, backup_plist)
-    try:
-        write_system_plist(plist_path, plist_text)
-    except (OSError, subprocess.CalledProcessError) as write_error:
-        if not existed_before:
-            try:
-                still_present = path_exists_strict(plist_path)
-            except OSError as check_error:
-                raise RuntimeError(
-                    f"Incomplete rollback: cannot verify absence of {plist_path} ({check_error}) after write error ({write_error})"
-                ) from write_error
-            if not still_present:
-                if parked:
-                    try:
-                        restore_user_plist(user_plist, backup_plist)
-                    except OSError as restore_error:
-                        raise RuntimeError(
-                            f"Incomplete rollback: failed to restore {user_plist} ({restore_error}) after write error ({write_error})"
-                        ) from write_error
-                if stopped_user:
-                    try:
-                        if path_exists_strict(user_plist):
-                            reload_user_agent(user_plist)
-                    except (OSError, subprocess.CalledProcessError) as reload_error:
-                        raise RuntimeError(
-                            f"Incomplete rollback: failed to reload {user_plist} ({reload_error}) after write error ({write_error})"
-                        ) from write_error
-        raise
-    prefix = launchctl_prefix("system")
-    try:
-        subprocess.run([*prefix, "enable", "system/" + LABEL], check=True)
-        if is_service_loaded("system/" + LABEL, prefix=prefix):
-            subprocess.run([*prefix, "kickstart", "-k", "system/" + LABEL], check=True)
-        else:
-            subprocess.run([*prefix, "bootstrap", "system", str(plist_path)], check=True)
-    except (OSError, subprocess.CalledProcessError) as start_error:
-        if not existed_before:
-            try:
-                remove_system_plist(plist_path)
-            except (OSError, subprocess.CalledProcessError) as rollback_error:
-                raise RuntimeError(
-                    f"Incomplete rollback: failed to remove {plist_path} ({rollback_error}) after launchd error ({start_error})"
-                ) from start_error
-            if parked:
-                try:
-                    restore_user_plist(user_plist, backup_plist)
-                except OSError as restore_error:
-                    raise RuntimeError(
-                        f"Incomplete rollback: failed to restore {user_plist} ({restore_error}) after launchd error ({start_error})"
-                    ) from start_error
-            if stopped_user:
-                try:
-                    if path_exists_strict(user_plist):
-                        reload_user_agent(user_plist)
-                except (OSError, subprocess.CalledProcessError) as reload_error:
-                    raise RuntimeError(
-                        f"Incomplete rollback: failed to reload {user_plist} ({reload_error}) after launchd error ({start_error})"
-                    ) from start_error
-        raise
-    if path_exists_strict(backup_plist):
-        backup_plist.unlink()
-    if path_exists_strict(staged_plist):
-        staged_plist.unlink()
-    return plist_path
 
 
 def install_tailscale_login(launch_dir, logs, start=True, system_launch_dir=None):

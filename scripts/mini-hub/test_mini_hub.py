@@ -1013,6 +1013,171 @@ class MiniHubHelpersTest(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     HUBCTL.is_service_loaded("system/" + HUBCTL.LABEL, "system")
 
+    def test_handoff_serializes_overlaps_and_keeps_loaded_system_job_on_rollback(self):
+        """[control:boot-handoff-serialized]"""
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".config/cliproxyapi-mini"
+            state = home / ".local/share/cliproxyapi-mini"
+            user_agents = home / "Library/LaunchAgents"
+            system_daemons = home / "Library/LaunchDaemons"
+            logs = state / "logs"
+            for directory in (config, state, logs, user_agents, system_daemons):
+                directory.mkdir(parents=True)
+            (config / "secrets.json").write_text(json.dumps({"api_key": "a", "management_key": "m"}))
+            service = INSTALLER.build_service_plist(
+                state / "bin/cli-proxy-api",
+                config / "config.yaml",
+                logs,
+                state_dir=state,
+                system_daemon=True,
+                home_dir=home,
+            )
+            user_plist = user_agents / (INSTALLER.LABEL + ".plist")
+            daemon_plist = system_daemons / (INSTALLER.LABEL + ".plist")
+            staged_plist = state / HUBCTL.STAGED_SYSTEM_PLIST_NAME
+
+            for mode in ("install", "hubctl"):
+                user_plist.write_text("active user proxy agent")
+                if daemon_plist.exists():
+                    daemon_plist.unlink()
+                backup_plist = state / HUBCTL.BACKUP_USER_PLIST_NAME
+                if backup_plist.exists():
+                    backup_plist.unlink()
+                staged_plist.write_text(plistlib.dumps(service).decode())
+                overlap_errors = []
+                nested_ran = False
+
+                def overlap_run(cmd, **kwargs):
+                    nonlocal nested_ran
+                    if cmd[:2] == ["sudo", "install"]:
+                        shutil.copy2(cmd[-2], cmd[-1])
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 113)
+                    if "bootstrap" in cmd and "system" in cmd and not nested_ran:
+                        nested_ran = True
+                        try:
+                            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                                    patch.object(HUBCTL.subprocess, "run", side_effect=overlap_run), \
+                                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                                    patch.object(sys, "argv", ["hubctl", "start"]):
+                                HUBCTL.main()
+                        except RuntimeError as error:
+                            overlap_errors.append(error)
+                        return subprocess.CompletedProcess(cmd, 0)
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                if mode == "install":
+                    with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                            patch.object(INSTALLER.subprocess, "run", side_effect=overlap_run), \
+                            patch.object(INSTALLER.os, "getuid", return_value=501), \
+                            patch.object(INSTALLER.os, "geteuid", return_value=501):
+                        INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+                else:
+                    with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                            patch.object(HUBCTL.subprocess, "run", side_effect=overlap_run), \
+                            patch.object(HUBCTL.os, "getuid", return_value=501), \
+                            patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                            patch.object(sys, "argv", ["hubctl", "start"]):
+                        HUBCTL.main()
+                self.assertEqual(len(overlap_errors), 1, mode)
+                self.assertIn("handoff", str(overlap_errors[0]).lower())
+                self.assertTrue(daemon_plist.exists(), mode)
+                self.assertFalse(user_plist.exists(), mode)
+
+            for mode in ("install", "hubctl"):
+                user_plist.write_text("active user proxy agent")
+                if daemon_plist.exists():
+                    daemon_plist.unlink()
+                backup_plist = state / HUBCTL.BACKUP_USER_PLIST_NAME
+                if backup_plist.exists():
+                    backup_plist.unlink()
+                staged_plist.write_text(plistlib.dumps(service).decode())
+                system_loaded = False
+                seen = []
+
+                def register_then_error(cmd, **kwargs):
+                    nonlocal system_loaded
+                    seen.append(cmd)
+                    if cmd[:2] == ["sudo", "install"]:
+                        shutil.copy2(cmd[-2], cmd[-1])
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 0 if system_loaded else 113)
+                    if "bootstrap" in cmd and "system" in cmd:
+                        system_loaded = True
+                        raise subprocess.CalledProcessError(5, cmd)
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                if mode == "install":
+                    with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                            patch.object(INSTALLER.subprocess, "run", side_effect=register_then_error), \
+                            patch.object(INSTALLER.os, "getuid", return_value=501), \
+                            patch.object(INSTALLER.os, "geteuid", return_value=501):
+                        with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
+                            INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+                        self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
+                else:
+                    with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                            patch.object(HUBCTL.subprocess, "run", side_effect=register_then_error), \
+                            patch.object(HUBCTL.os, "getuid", return_value=501), \
+                            patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                            patch.object(sys, "argv", ["hubctl", "start"]):
+                        with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
+                            HUBCTL.main()
+                        self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
+                self.assertTrue(daemon_plist.exists(), mode)
+                self.assertFalse(user_plist.exists(), mode)
+                self.assertTrue(backup_plist.exists(), mode)
+                self.assertNotIn(["launchctl", "bootstrap", "gui/501", str(user_plist)], seen)
+
+            for mode in ("install", "hubctl"):
+                user_plist.write_text("active user proxy agent")
+                if daemon_plist.exists():
+                    daemon_plist.unlink()
+                backup_plist = state / HUBCTL.BACKUP_USER_PLIST_NAME
+                if backup_plist.exists():
+                    backup_plist.unlink()
+                staged_plist.write_text(plistlib.dumps(service).decode())
+                rollback_probe_failed = False
+
+                def fail_bootstrap_and_probe(cmd, **kwargs):
+                    nonlocal rollback_probe_failed
+                    if cmd[:2] == ["sudo", "install"]:
+                        shutil.copy2(cmd[-2], cmd[-1])
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
+                        if rollback_probe_failed:
+                            return subprocess.CompletedProcess(cmd, 1)
+                        return subprocess.CompletedProcess(cmd, 113)
+                    if "bootstrap" in cmd and "system" in cmd:
+                        rollback_probe_failed = True
+                        raise subprocess.CalledProcessError(5, cmd)
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                if mode == "install":
+                    with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                            patch.object(INSTALLER.subprocess, "run", side_effect=fail_bootstrap_and_probe), \
+                            patch.object(INSTALLER.os, "getuid", return_value=501), \
+                            patch.object(INSTALLER.os, "geteuid", return_value=501):
+                        with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
+                            INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+                        self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
+                else:
+                    with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                            patch.object(HUBCTL.subprocess, "run", side_effect=fail_bootstrap_and_probe), \
+                            patch.object(HUBCTL.os, "getuid", return_value=501), \
+                            patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                            patch.object(sys, "argv", ["hubctl", "start"]):
+                        with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
+                            HUBCTL.main()
+                        self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
+                self.assertTrue(daemon_plist.exists(), mode)
+                self.assertFalse(user_plist.exists(), mode)
+                self.assertTrue(backup_plist.exists(), mode)
+
     def test_hubctl_start_retry_finishes_pending_tailscale_cleanup_without_double_bootstrap(self):
         """[control:boot-retry-cleanup]"""
         with tempfile.TemporaryDirectory() as temporary:
@@ -1284,6 +1449,8 @@ class MiniHubHelpersTest(unittest.TestCase):
                 if cmd[:2] == ["sudo", "install"]:
                     shutil.copy2(cmd[-2], cmd[-1])
                     return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 113)
                 if "enable" in cmd:
                     system_daemons.chmod(0o000)
                     raise subprocess.CalledProcessError(1, cmd)
