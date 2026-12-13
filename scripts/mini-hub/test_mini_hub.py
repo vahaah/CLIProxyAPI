@@ -720,6 +720,7 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertFalse(ts_agent.exists())
 
     def test_hubctl_handles_prepared_system_daemon_while_user_agent_exists(self):
+        """[control:boot-staged-handoff]"""
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
             config = home / ".config/cliproxyapi-mini"
@@ -780,6 +781,7 @@ class MiniHubHelpersTest(unittest.TestCase):
             ])
 
     def test_handoff_stops_on_bootout_or_bootstrap_error_and_keeps_user_plist(self):
+        """[control:boot-handoff-failures]"""
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
             config = home / ".config/cliproxyapi-mini"
