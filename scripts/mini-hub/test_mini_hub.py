@@ -697,6 +697,24 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertTrue(ts_agent.exists())
             self.assertFalse(any("launchctl" in cmd for cmd in executed), executed)
 
+    def test_tailscale_login_recognizes_legacy_homebrew_daemon_label(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            user_agents = root / "LaunchAgents"
+            system_daemons = root / "LaunchDaemons"
+            logs = root / "logs"
+            for directory in (user_agents, system_daemons, logs):
+                directory.mkdir(parents=True)
+            (system_daemons / "homebrew.mxcl.tailscale.plist").write_text("legacy brew tailscaled")
+            ts_agent = user_agents / (INSTALLER.LABEL + ".tailscale.plist")
+            ts_agent.write_text("legacy tailscale app agent")
+
+            self.assertTrue(INSTALLER.has_tailscale_system_daemon(system_daemons))
+            with patch.object(INSTALLER.subprocess, "run", return_value=subprocess.CompletedProcess(["launchctl"], 0)):
+                installed = INSTALLER.install_tailscale_login(user_agents, logs, start=True, system_launch_dir=system_daemons)
+            self.assertFalse(installed)
+            self.assertFalse(ts_agent.exists())
+
     def test_subsequent_install_detects_system_daemon_without_recreating_user_agent(self):
         """[control:boot-system-daemon-autodetect]"""
         with tempfile.TemporaryDirectory() as temporary:
