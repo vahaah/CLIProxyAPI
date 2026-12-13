@@ -465,18 +465,19 @@ def install_clients(client):
 
 def load_plist_dict(path):
     path = Path(path)
-    if not path.exists():
-        return {}
     try:
-        data = plistlib.loads(path.read_bytes())
-    except Exception:
-        return {}
-    return data if isinstance(data, dict) else {}
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    data = plistlib.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected dictionary plist: {path}")
+    return data
 
 
 def is_system_daemon_for_state(plist_path, state_dir):
     data = load_plist_dict(plist_path)
-    if not data:
+    if data is None:
         return False
     return data.get("WorkingDirectory") == str(state_dir)
 
@@ -520,12 +521,11 @@ def launchctl_prefix(domain):
 
 def write_system_plist(plist_path, content):
     plist_path = Path(plist_path)
-    if plist_path.exists():
-        try:
-            if plist_path.read_text() == content:
-                return False
-        except OSError:
-            pass
+    try:
+        if plist_path.read_text() == content:
+            return False
+    except FileNotFoundError:
+        pass
     if os.geteuid() == 0:
         plist_path.parent.mkdir(parents=True, exist_ok=True)
         private_write(plist_path, content, mode=0o644)

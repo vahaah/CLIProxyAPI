@@ -997,6 +997,57 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertFalse(ts_agent.exists())
             self.assertFalse(any("bootstrap" in cmd for cmd in retry_commands), retry_commands)
 
+    def test_unreadable_or_corrupt_system_plist_fails_closed_instead_of_falling_back_to_gui(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".config/cliproxyapi-mini"
+            state = home / ".local/share/cliproxyapi-mini"
+            commands = home / ".local/bin"
+            user_agents = home / "Library/LaunchAgents"
+            system_daemons = home / "Library/LaunchDaemons"
+            for directory in (config / "static", state, commands, user_agents, system_daemons):
+                directory.mkdir(parents=True, exist_ok=True)
+            (config / "config.yaml").write_text("existing\n")
+            (config / "secrets.json").write_text(json.dumps({"api_key": "k", "management_key": "m"}))
+            (config / "static/management.html").write_text("panel")
+            daemon_plist = system_daemons / (INSTALLER.LABEL + ".plist")
+            daemon_plist.write_text("not valid xml")
+
+            with patch.multiple(
+                INSTALLER,
+                USER_DIR=home,
+                CONFIG=config,
+                STATE=state,
+                COMMANDS=commands,
+                SYSTEM_LAUNCH_DIR=system_daemons,
+            ):
+                with self.assertRaises(Exception):
+                    INSTALLER.is_system_daemon_for_state(daemon_plist, state)
+
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons):
+                with self.assertRaises(Exception):
+                    HUBCTL.service_target()
+
+            daemon_plist.write_text(plistlib.dumps({"Label": INSTALLER.LABEL, "WorkingDirectory": str(state)}).decode())
+            daemon_plist.chmod(0o000)
+            try:
+                with patch.multiple(
+                    INSTALLER,
+                    USER_DIR=home,
+                    CONFIG=config,
+                    STATE=state,
+                    COMMANDS=commands,
+                    SYSTEM_LAUNCH_DIR=system_daemons,
+                ):
+                    with self.assertRaises(PermissionError):
+                        INSTALLER.is_system_daemon_for_state(daemon_plist, state)
+
+                with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons):
+                    with self.assertRaises(PermissionError):
+                        HUBCTL.service_target()
+            finally:
+                daemon_plist.chmod(0o644)
+
     def test_subsequent_install_detects_system_daemon_without_recreating_user_agent(self):
         """[control:boot-system-daemon-autodetect]"""
         with tempfile.TemporaryDirectory() as temporary:

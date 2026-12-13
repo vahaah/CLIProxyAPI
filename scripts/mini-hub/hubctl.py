@@ -154,30 +154,34 @@ def tailscale_binary():
     raise SystemExit("Install Tailscale and sign in on the Mini first.")
 
 
+def load_plist_dict(path):
+    path = Path(path)
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    data = plistlib.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected dictionary plist: {path}")
+    return data
+
+
 def matching_system_daemon_plist(label=LABEL, state_dir=None, system_launch_dir=None):
     resolved_state = STATE if state_dir is None else Path(state_dir)
     sys_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
     sys_plist = sys_dir / (label + ".plist")
-    if sys_plist.exists():
-        try:
-            data = plistlib.loads(sys_plist.read_bytes())
-        except Exception:
-            data = {}
-        if isinstance(data, dict) and data.get("WorkingDirectory") == str(resolved_state):
-            return sys_plist
+    data = load_plist_dict(sys_plist)
+    if data is not None and data.get("WorkingDirectory") == str(resolved_state):
+        return sys_plist
     return None
 
 
 def staged_system_daemon_plist(state_dir=None):
     resolved_state = STATE if state_dir is None else Path(state_dir)
     staged = resolved_state / STAGED_SYSTEM_PLIST_NAME
-    if staged.exists():
-        try:
-            data = plistlib.loads(staged.read_bytes())
-        except Exception:
-            data = {}
-        if isinstance(data, dict) and data.get("WorkingDirectory") == str(resolved_state):
-            return staged
+    data = load_plist_dict(staged)
+    if data is not None and data.get("WorkingDirectory") == str(resolved_state):
+        return staged
     return None
 
 
