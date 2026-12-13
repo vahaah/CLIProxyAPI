@@ -1501,6 +1501,10 @@ def main():
                         staged_daemon.unlink()
                     cleanup_legacy_tailscale_agent(user_launch_dir=plist_path.parent, domain=domain)
                 elif domain == "system":
+                    gui_domain = "gui/" + str(os.getuid())
+                    gui_target = gui_domain + "/" + LABEL
+                    if stop_user_agent(LABEL, domain=gui_domain) and is_service_loaded(gui_target, gui_domain):
+                        raise RuntimeError(f"GUI service {gui_target} remained active before system start")
                     if not is_service_loaded("system/" + LABEL, "system"):
                         subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
                         subprocess.run(launchctl_command(["bootstrap", "system", str(plist_path)], "system"), check=True)

@@ -1976,6 +1976,90 @@ class MiniHubHelpersTest(unittest.TestCase):
                 self.assertFalse(backup_plist.exists(), mode)
                 self.assertFalse(any("bootstrap" in cmd or "install" in cmd for cmd in seen), (mode, seen))
 
+            for mode in ("install", "hubctl"):
+                for with_staged in (False, True):
+                    user_plist.write_text("active user proxy agent")
+                    daemon_plist.write_text(plistlib.dumps(service).decode())
+                    if backup_plist.exists():
+                        backup_plist.unlink()
+                    if staged_plist.exists():
+                        staged_plist.unlink()
+                    if with_staged:
+                        staged_plist.write_text(plistlib.dumps(service).decode())
+                    gui_loaded = False
+                    system_loaded = False
+
+                    def dual_plist_login_run(cmd, **kwargs):
+                        nonlocal gui_loaded, system_loaded
+                        if cmd[:2] == ["sudo", "install"]:
+                            shutil.copy2(cmd[-2], cmd[-1])
+                            return subprocess.CompletedProcess(cmd, 0)
+                        if cmd[-2:] == ["bootout", "gui/501/" + INSTALLER.LABEL]:
+                            gui_loaded = False
+                            return subprocess.CompletedProcess(cmd, 0)
+                        if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
+                            return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 112)
+                        if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                            return subprocess.CompletedProcess(cmd, 0 if system_loaded else 113)
+                        if "bootstrap" in cmd and "system" in cmd:
+                            system_loaded = True
+                            return subprocess.CompletedProcess(cmd, 0)
+                        return subprocess.CompletedProcess(cmd, 0)
+
+                    orig_park = INSTALLER.park_user_plist if mode == "install" else HUBCTL.park_user_plist
+
+                    def park_after_dual_login(u, b):
+                        nonlocal gui_loaded
+                        gui_loaded = True
+                        return orig_park(u, b)
+
+                    if mode == "install":
+                        with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                                patch.object(INSTALLER.subprocess, "run", side_effect=dual_plist_login_run), \
+                                patch.object(INSTALLER, "park_user_plist", side_effect=park_after_dual_login), \
+                                patch.object(INSTALLER.os, "getuid", return_value=501), \
+                                patch.object(INSTALLER.os, "geteuid", return_value=501):
+                            with self.assertRaisesRegex(RuntimeError, "active"):
+                                INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+                    else:
+                        with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                                patch.object(HUBCTL.subprocess, "run", side_effect=dual_plist_login_run), \
+                                patch.object(HUBCTL, "park_user_plist", side_effect=park_after_dual_login), \
+                                patch.object(HUBCTL.os, "getuid", return_value=501), \
+                                patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                                patch.object(sys, "argv", ["hubctl", "start"]):
+                            with self.assertRaisesRegex(RuntimeError, "active"):
+                                HUBCTL.main()
+                    self.assertTrue(gui_loaded, (mode, with_staged))
+                    self.assertFalse(system_loaded, (mode, with_staged))
+                    self.assertTrue(backup_plist.exists(), (mode, with_staged))
+
+                    def fail_retry_bootout(cmd, **kwargs):
+                        if cmd[-2:] == ["bootout", "gui/501/" + HUBCTL.LABEL]:
+                            raise subprocess.CalledProcessError(1, cmd)
+                        return dual_plist_login_run(cmd, **kwargs)
+
+                    with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                            patch.object(HUBCTL.subprocess, "run", side_effect=fail_retry_bootout), \
+                            patch.object(HUBCTL.os, "getuid", return_value=501), \
+                            patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                            patch.object(sys, "argv", ["hubctl", "start"]):
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            HUBCTL.main()
+                    self.assertTrue(gui_loaded, (mode, with_staged))
+                    self.assertFalse(system_loaded, (mode, with_staged))
+                    self.assertTrue(backup_plist.exists(), (mode, with_staged))
+
+                    with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                            patch.object(HUBCTL.subprocess, "run", side_effect=dual_plist_login_run), \
+                            patch.object(HUBCTL.os, "getuid", return_value=501), \
+                            patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                            patch.object(sys, "argv", ["hubctl", "start"]):
+                        HUBCTL.main()
+                    self.assertFalse(gui_loaded, (mode, with_staged))
+                    self.assertTrue(system_loaded, (mode, with_staged))
+                    self.assertFalse(backup_plist.exists(), (mode, with_staged))
+
     def test_first_install_system_daemon_no_start_stages_in_state_without_boot_plist(self):
         """[control:boot-first-no-start]"""
         with tempfile.TemporaryDirectory() as temporary:
@@ -2233,12 +2317,15 @@ class MiniHubHelpersTest(unittest.TestCase):
 
             def fake_run(cmd, **kwargs):
                 commands.append(cmd)
+                if cmd[-2:] == ["print", "gui/501/" + HUBCTL.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 113)
                 if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
                     return subprocess.CompletedProcess(cmd, 113)
                 return subprocess.CompletedProcess(cmd, 0)
 
             with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
                     patch.object(HUBCTL.subprocess, "run", side_effect=fake_run), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
                     patch.object(HUBCTL.os, "geteuid", return_value=501):
                 self.assertEqual(HUBCTL.service_target(), ("system", daemon_plist))
                 for action in ("restart", "stop", "start"):
@@ -2248,6 +2335,7 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertEqual(commands, [
                 ["sudo", "launchctl", "kickstart", "-k", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "bootout", "system/" + HUBCTL.LABEL],
+                ["launchctl", "print", "gui/501/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "print", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "enable", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)],
