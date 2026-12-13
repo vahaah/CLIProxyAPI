@@ -763,7 +763,7 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
         staged_existed_before = existing_staged is not None
         prefix = launchctl_prefix("system")
         path_exists_strict(user_plist)
-        if not existed_before:
+        if not existed_before or staged_existed_before:
             private_write(staged_plist, plist_text, mode=0o600)
         try:
             stopped_user = stop_user_agent(LABEL)

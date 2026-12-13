@@ -2154,6 +2154,68 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertIn(["sudo", "launchctl", "bootout", "system/" + HUBCTL.LABEL], reload_commands)
             self.assertIn(["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)], reload_commands)
 
+            for interruption in ("cut_before_enable", "registered_bootstrap_error"):
+                service_30 = dict(service, ThrottleInterval=30)
+                service_20 = dict(service, ThrottleInterval=20)
+                service_10 = dict(service, ThrottleInterval=10)
+                daemon_plist.write_bytes(plistlib.dumps(service_30))
+                if staged_plist.exists():
+                    staged_plist.unlink()
+                if backup_plist.exists():
+                    backup_plist.unlink()
+                if user_plist.exists():
+                    user_plist.unlink()
+                loaded_throttle = 30
+                interrupt_pending = True
+
+                def refresh_stage_run(cmd, **kwargs):
+                    nonlocal loaded_throttle, interrupt_pending
+                    if cmd[:2] == ["sudo", "install"]:
+                        shutil.copy2(cmd[-2], cmd[-1])
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 113)
+                    if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 0 if loaded_throttle is not None else 113)
+                    if cmd[-2:] == ["bootout", "system/" + INSTALLER.LABEL]:
+                        loaded_throttle = None
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if "enable" in cmd and interrupt_pending and interruption == "cut_before_enable":
+                        interrupt_pending = False
+                        raise KeyboardInterrupt("cut before enable")
+                    if "bootstrap" in cmd and "system" in cmd:
+                        loaded_throttle = plistlib.loads(daemon_plist.read_bytes())["ThrottleInterval"]
+                        if interrupt_pending and interruption == "registered_bootstrap_error":
+                            interrupt_pending = False
+                            raise subprocess.CalledProcessError(5, cmd)
+                        return subprocess.CompletedProcess(cmd, 0)
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                with patch.object(INSTALLER.subprocess, "run", side_effect=refresh_stage_run), \
+                        patch.object(INSTALLER.os, "geteuid", return_value=501):
+                    INSTALLER.install_system_daemon(service_20, user_agents, system_launch_dir=system_daemons, start=False, state_dir=state)
+                self.assertEqual(plistlib.loads(staged_plist.read_bytes())["ThrottleInterval"], 20, interruption)
+
+                with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                        patch.object(INSTALLER.subprocess, "run", side_effect=refresh_stage_run), \
+                        patch.object(INSTALLER.os, "getuid", return_value=501), \
+                        patch.object(INSTALLER.os, "geteuid", return_value=501):
+                    expected_exc = KeyboardInterrupt if interruption == "cut_before_enable" else subprocess.CalledProcessError
+                    with self.assertRaises(expected_exc):
+                        INSTALLER.install_system_daemon(service_10, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+                self.assertEqual(plistlib.loads(daemon_plist.read_bytes())["ThrottleInterval"], 10, interruption)
+                self.assertEqual(plistlib.loads(staged_plist.read_bytes())["ThrottleInterval"], 10, interruption)
+
+                with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                        patch.object(HUBCTL.subprocess, "run", side_effect=refresh_stage_run), \
+                        patch.object(HUBCTL.os, "getuid", return_value=501), \
+                        patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                        patch.object(sys, "argv", ["hubctl", "start"]):
+                    HUBCTL.main()
+                self.assertEqual(plistlib.loads(daemon_plist.read_bytes())["ThrottleInterval"], 10, interruption)
+                self.assertFalse(staged_plist.exists(), interruption)
+                self.assertEqual(loaded_throttle, 10, interruption)
+
     def test_gui_login_before_park_aborts_handoff_and_restores_user_plist(self):
         """[control:boot-login-race]"""
         with tempfile.TemporaryDirectory() as temporary:
