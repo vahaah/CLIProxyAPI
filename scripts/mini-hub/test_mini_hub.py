@@ -898,6 +898,40 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertFalse((system_daemons / (HUBCTL.LABEL + ".plist")).exists())
             self.assertFalse(any("bootstrap" in cmd or "kickstart" in cmd for cmd in seen), seen)
 
+            def fail_bootstrap_and_rollback(cmd, **kwargs):
+                if cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[:2] == ["sudo", "rm"]:
+                    if kwargs.get("check"):
+                        raise subprocess.CalledProcessError(1, cmd)
+                    return subprocess.CompletedProcess(cmd, 1)
+                if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 113)
+                if "bootstrap" in cmd:
+                    if kwargs.get("check"):
+                        raise subprocess.CalledProcessError(5, cmd)
+                    return subprocess.CompletedProcess(cmd, 5)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(INSTALLER.subprocess, "run", side_effect=fail_bootstrap_and_rollback), \
+                    patch.object(INSTALLER.os, "getuid", return_value=501), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501):
+                with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
+                    INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True)
+                self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
+            (system_daemons / (INSTALLER.LABEL + ".plist")).unlink()
+
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=fail_bootstrap_and_rollback), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["hubctl", "start"]):
+                with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
+                    HUBCTL.main()
+                self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
+
     def test_subsequent_install_detects_system_daemon_without_recreating_user_agent(self):
         """[control:boot-system-daemon-autodetect]"""
         with tempfile.TemporaryDirectory() as temporary:

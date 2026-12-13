@@ -214,7 +214,7 @@ def remove_system_plist(plist_path):
     if os.geteuid() == 0:
         plist_path.unlink()
     else:
-        subprocess.run(["sudo", "rm", "-f", str(plist_path)], check=False)
+        subprocess.run(["sudo", "rm", "-f", str(plist_path)], check=True)
 
 
 def service_target(label=LABEL, state_dir=None, system_launch_dir=None, user_launch_dir=None, uid=None):
@@ -1283,9 +1283,14 @@ def main():
                         subprocess.run(launchctl_command(["kickstart", "-k", "system/" + LABEL], "system"), check=True)
                     else:
                         subprocess.run(launchctl_command(["bootstrap", "system", str(prepared_daemon)], "system"), check=True)
-                except subprocess.CalledProcessError:
+                except subprocess.CalledProcessError as start_error:
                     if not existed_before and prepared_daemon is not None:
-                        remove_system_plist(prepared_daemon)
+                        try:
+                            remove_system_plist(prepared_daemon)
+                        except (OSError, subprocess.CalledProcessError) as rollback_error:
+                            raise RuntimeError(
+                                f"Incomplete rollback: failed to remove {prepared_daemon} ({rollback_error}) after launchd error ({start_error})"
+                            ) from start_error
                     raise
                 if plist_path.exists():
                     plist_path.unlink()
@@ -1341,7 +1346,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         main()
-    except (OSError, ValueError, urllib.error.URLError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, RuntimeError, urllib.error.URLError, subprocess.CalledProcessError) as error:
         # HTTPError.__str__ contains only the status, never request headers.
         print("hubctl:", error, file=sys.stderr)
         raise SystemExit(1)

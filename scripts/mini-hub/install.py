@@ -573,7 +573,7 @@ def remove_system_plist(plist_path):
     if os.geteuid() == 0:
         plist_path.unlink()
     else:
-        subprocess.run(["sudo", "rm", "-f", str(plist_path)], check=False)
+        subprocess.run(["sudo", "rm", "-f", str(plist_path)], check=True)
 
 
 def install_system_daemon(service, user_launch_dir, system_launch_dir=None, start=True, state_dir=None):
@@ -599,9 +599,14 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
             subprocess.run([*prefix, "kickstart", "-k", "system/" + LABEL], check=True)
         else:
             subprocess.run([*prefix, "bootstrap", "system", str(plist_path)], check=True)
-    except subprocess.CalledProcessError:
+    except subprocess.CalledProcessError as start_error:
         if not existed_before:
-            remove_system_plist(plist_path)
+            try:
+                remove_system_plist(plist_path)
+            except (OSError, subprocess.CalledProcessError) as rollback_error:
+                raise RuntimeError(
+                    f"Incomplete rollback: failed to remove {plist_path} ({rollback_error}) after launchd error ({start_error})"
+                ) from start_error
         raise
     if user_plist.exists():
         user_plist.unlink()
