@@ -686,22 +686,23 @@ def rollback_system_handoff(
     *,
     existed_before,
     stopped_user,
-    check_system_loaded,
-    prefix=("launchctl",),
+    remove_plist,
+    prefix=None,
 ):
     if existed_before:
         return False
-    if check_system_loaded:
-        try:
-            system_loaded = is_service_loaded("system/" + LABEL, prefix=prefix)
-        except (OSError, subprocess.CalledProcessError) as probe_error:
-            raise RuntimeError(
-                f"Incomplete rollback: cannot verify absence of system/{LABEL} ({probe_error}) after launchd error ({cause})"
-            ) from cause
-        if system_loaded:
-            raise RuntimeError(
-                f"Incomplete rollback: system/{LABEL} is still loaded after launchd error ({cause})"
-            ) from cause
+    resolved_prefix = launchctl_prefix("system") if prefix is None else prefix
+    try:
+        system_loaded = is_service_loaded("system/" + LABEL, prefix=resolved_prefix)
+    except (OSError, subprocess.CalledProcessError) as probe_error:
+        raise RuntimeError(
+            f"Incomplete rollback: cannot verify absence of system/{LABEL} ({probe_error}) after handoff error ({cause})"
+        ) from cause
+    if system_loaded:
+        raise RuntimeError(
+            f"Incomplete rollback: system/{LABEL} is still loaded after handoff error ({cause})"
+        ) from cause
+    if remove_plist:
         try:
             remove_system_plist(plist_path)
         except (OSError, subprocess.CalledProcessError) as rollback_error:
@@ -715,7 +716,7 @@ def rollback_system_handoff(
             f"Incomplete rollback: cannot verify absence of {plist_path} ({check_error}) after handoff error ({cause})"
         ) from cause
     if still_present:
-        if check_system_loaded:
+        if remove_plist:
             raise RuntimeError(
                 f"Incomplete rollback: {plist_path} still exists after removal following launchd error ({cause})"
             ) from cause
@@ -786,7 +787,8 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
                 backup_plist,
                 existed_before=existed_before,
                 stopped_user=stopped_user and gui_state == "absent",
-                check_system_loaded=False,
+                remove_plist=False,
+                prefix=launchctl_prefix("system"),
             )
             if rolled_back and not staged_existed_before and path_exists_strict(staged_plist):
                 staged_plist.unlink()
@@ -806,7 +808,7 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
                 backup_plist,
                 existed_before=existed_before,
                 stopped_user=stopped_user,
-                check_system_loaded=True,
+                remove_plist=True,
                 prefix=prefix,
             )
             if rolled_back and not staged_existed_before and path_exists_strict(staged_plist):
