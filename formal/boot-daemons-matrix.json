@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "specs": ["docs/adr/0005-boot-daemons-for-proxy-and-tailscale.md"],
+  "tests": ["scripts/mini-hub/test_mini_hub.py"],
+  "links": [
+    {
+      "criterion": "BOOT-1",
+      "controls": [
+        "boot-system-daemon-install",
+        "boot-system-daemon-autodetect",
+        "boot-hubctl-lifecycle",
+        "boot-staged-handoff",
+        "boot-handoff-failures",
+        "boot-retry-cleanup",
+        "boot-plist-errors",
+        "boot-interrupted-handoff",
+        "boot-strict-exists",
+        "boot-handoff-serialized",
+        "boot-park-rollback",
+        "boot-binary-plist",
+        "boot-login-race",
+        "boot-first-no-start"
+      ]
+    }
+  ],
+  "exemptions": []
+}

@@ -3,9 +3,13 @@
 
 import argparse
 from collections import Counter
+import contextlib
+import errno
+import fcntl
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import secrets
 import shutil
@@ -18,12 +22,21 @@ except ImportError:
     tomllib = None
 import urllib.error
 import urllib.request
+import xml.parsers.expat
 
 
 USER_DIR = Path.home()
 CONFIG = USER_DIR / ".config/cliproxyapi-mini"
 STATE = USER_DIR / ".local/share/cliproxyapi-mini"
+SYSTEM_LAUNCH_DIR = Path("/Library/LaunchDaemons")
 LABEL = "com.vahaah.cliproxyapi-mini"
+STAGED_SYSTEM_PLIST_NAME = LABEL + ".system-daemon.plist"
+BACKUP_USER_PLIST_NAME = LABEL + ".user-agent.backup.plist"
+HANDOFF_LOCK_NAME = ".handoff.lock"
+TAILSCALED_DAEMON_LABELS = ("sh.brew.tailscale", "homebrew.mxcl.tailscale", "com.tailscale.tailscaled")
+TAILSCALED_SOCKET = "/var/run/tailscaled.socket"
+LAUNCHCTL_ABSENT_CODES = (113, 3)
+LAUNCHCTL_NO_GUI_DOMAIN_CODE = 112
 LOCAL_URL = "http://127.0.0.1:8317"
 
 LOGIN_PROVIDERS = {
@@ -95,18 +108,22 @@ def load(name):
     return json.loads((CONFIG / name).read_text())
 
 
-def write_private_text(path, content, mode=0o600):
+def write_private_bytes(path, content, mode=0o600):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, temporary = tempfile.mkstemp(prefix=".mini-hub-", dir=path.parent)
     try:
         os.fchmod(fd, mode)
-        with os.fdopen(fd, "w") as stream:
+        with os.fdopen(fd, "wb") as stream:
             stream.write(content)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def write_private_text(path, content, mode=0o600):
+    write_private_bytes(path, content.encode(), mode=mode)
 
 
 def write_private(path, value):
@@ -138,10 +155,341 @@ def load_mcp_servers():
 
 
 def tailscale_binary():
-    for candidate in (shutil.which("tailscale"), "/usr/local/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"):
+    for candidate in (
+        "/opt/homebrew/bin/tailscale",
+        "/usr/local/bin/tailscale",
+        shutil.which("tailscale"),
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+    ):
         if candidate and Path(candidate).exists():
             return candidate
     raise SystemExit("Install Tailscale and sign in on the Mini first.")
+
+
+def tailscale_command(arguments, system_launch_dir=None):
+    command = [tailscale_binary()]
+    if has_tailscale_system_daemon(system_launch_dir):
+        command.append("--socket=" + TAILSCALED_SOCKET)
+    command.extend(arguments)
+    return command
+
+
+def path_exists_strict(path):
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def load_plist_dict(path):
+    path = Path(path)
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    data = plistlib.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected dictionary plist: {path}")
+    return data
+
+
+def load_validated_daemon_plist(path, state_dir, label=LABEL):
+    data = load_plist_dict(path)
+    if data is None:
+        return None
+    if data.get("Label") != label:
+        raise ValueError(f"Conflicting plist label in {path}: expected {label!r}, got {data.get('Label')!r}")
+    if data.get("WorkingDirectory") != str(state_dir):
+        raise ValueError(
+            f"Conflicting or missing WorkingDirectory in {path}: expected {str(state_dir)!r}, got {data.get('WorkingDirectory')!r}"
+        )
+    return data
+
+
+def matching_system_daemon_plist(label=LABEL, state_dir=None, system_launch_dir=None):
+    resolved_state = STATE if state_dir is None else Path(state_dir)
+    sys_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
+    sys_plist = sys_dir / (label + ".plist")
+    data = load_validated_daemon_plist(sys_plist, resolved_state, label=label)
+    return sys_plist if data is not None else None
+
+
+def staged_system_daemon_plist(state_dir=None):
+    resolved_state = STATE if state_dir is None else Path(state_dir)
+    staged = resolved_state / STAGED_SYSTEM_PLIST_NAME
+    data = load_validated_daemon_plist(staged, resolved_state, label=LABEL)
+    return staged if data is not None else None
+
+
+def write_system_plist_bytes(dest, payload):
+    dest = Path(dest)
+    if os.geteuid() == 0:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        write_private_bytes(dest, payload, mode=0o644)
+        os.chown(dest, 0, 0)
+        return
+    fd, temporary = tempfile.mkstemp(prefix=".mini-hub-daemon-", suffix=".plist")
+    try:
+        os.fchmod(fd, 0o644)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+        subprocess.run(["sudo", "install", "-o", "root", "-g", "wheel", "-m", "0644", temporary, str(dest)], check=True)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def install_staged_system_plist(staged_plist, system_launch_dir=None, label=LABEL):
+    sys_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
+    dest = sys_dir / (label + ".plist")
+    write_system_plist_bytes(dest, Path(staged_plist).read_bytes())
+    return dest
+
+
+def has_tailscale_system_daemon(system_launch_dir=None):
+    sys_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
+    return any(path_exists_strict(sys_dir / (name + ".plist")) for name in TAILSCALED_DAEMON_LABELS)
+
+
+def remove_system_plist(plist_path):
+    plist_path = Path(plist_path)
+    if not path_exists_strict(plist_path):
+        return
+    if os.geteuid() == 0:
+        plist_path.unlink()
+    else:
+        subprocess.run(["sudo", "rm", "-f", str(plist_path)], check=True)
+
+
+def move_file_strict(source, destination, mode=0o600):
+    source = Path(source)
+    destination = Path(destination)
+    try:
+        os.replace(source, destination)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        fd, temporary = tempfile.mkstemp(prefix=".mini-hub-move-", dir=destination.parent)
+        try:
+            os.fchmod(fd, mode)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(source.read_bytes())
+            os.replace(temporary, destination)
+            try:
+                source.unlink()
+            except OSError:
+                try:
+                    destination.unlink()
+                except OSError:
+                    pass
+                raise
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+    destination.chmod(mode)
+
+
+def park_user_plist(user_plist, backup_plist):
+    user_plist = Path(user_plist)
+    backup_plist = Path(backup_plist)
+    if not path_exists_strict(user_plist):
+        return False
+    backup_plist.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    move_file_strict(user_plist, backup_plist, mode=0o600)
+    return True
+
+
+def restore_user_plist(user_plist, backup_plist):
+    user_plist = Path(user_plist)
+    backup_plist = Path(backup_plist)
+    if path_exists_strict(backup_plist) and not path_exists_strict(user_plist):
+        user_plist.parent.mkdir(parents=True, exist_ok=True)
+        move_file_strict(backup_plist, user_plist, mode=0o600)
+
+
+@contextlib.contextmanager
+def handoff_lock(state_dir):
+    lock_dir = Path(state_dir)
+    lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock_path = lock_dir / HANDOFF_LOCK_NAME
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError(f"Another Mini hub handoff is already in progress: {lock_path}") from error
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def restore_previous_system_daemon(cause, plist_path, previous_bytes):
+    try:
+        system_loaded = is_service_loaded("system/" + LABEL, "system")
+    except (OSError, subprocess.CalledProcessError) as probe_error:
+        raise RuntimeError(
+            f"Incomplete rollback: cannot verify absence of system/{LABEL} ({probe_error}) after update error ({cause})"
+        ) from cause
+    if system_loaded:
+        raise RuntimeError(
+            f"Incomplete rollback: system/{LABEL} is still loaded after update error ({cause})"
+        ) from cause
+    try:
+        current_bytes = Path(plist_path).read_bytes() if path_exists_strict(plist_path) else None
+        if current_bytes != previous_bytes:
+            write_system_plist_bytes(plist_path, previous_bytes)
+        subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
+        subprocess.run(launchctl_command(["bootstrap", "system", str(plist_path)], "system"), check=True)
+    except (OSError, subprocess.CalledProcessError) as restore_error:
+        raise RuntimeError(
+            f"Incomplete rollback: failed to restore system/{LABEL} ({restore_error}) after update error ({cause})"
+        ) from cause
+
+
+def rollback_system_handoff(
+    cause,
+    plist_path,
+    user_plist,
+    backup_plist,
+    *,
+    existed_before,
+    stopped_user,
+    remove_plist,
+    domain=None,
+    disabled_user=False,
+    stopped_system=False,
+    previous_system_bytes=None,
+):
+    if existed_before:
+        if stopped_system:
+            restore_previous_system_daemon(cause, plist_path, previous_system_bytes)
+        return
+    try:
+        system_loaded = is_service_loaded("system/" + LABEL, "system")
+    except (OSError, subprocess.CalledProcessError) as probe_error:
+        raise RuntimeError(
+            f"Incomplete rollback: cannot verify absence of system/{LABEL} ({probe_error}) after handoff error ({cause})"
+        ) from cause
+    if system_loaded:
+        raise RuntimeError(
+            f"Incomplete rollback: system/{LABEL} is still loaded after handoff error ({cause})"
+        ) from cause
+    if remove_plist:
+        try:
+            remove_system_plist(plist_path)
+        except (OSError, subprocess.CalledProcessError) as rollback_error:
+            raise RuntimeError(
+                f"Incomplete rollback: failed to remove {plist_path} ({rollback_error}) after launchd error ({cause})"
+            ) from cause
+    try:
+        still_present = path_exists_strict(plist_path)
+    except OSError as check_error:
+        raise RuntimeError(
+            f"Incomplete rollback: cannot verify absence of {plist_path} ({check_error}) after handoff error ({cause})"
+        ) from cause
+    if still_present:
+        if remove_plist:
+            raise RuntimeError(
+                f"Incomplete rollback: {plist_path} still exists after removal following launchd error ({cause})"
+            ) from cause
+        return
+    try:
+        restore_user_plist(user_plist, backup_plist)
+    except OSError as restore_error:
+        raise RuntimeError(
+            f"Incomplete rollback: failed to restore {user_plist} ({restore_error}) after handoff error ({cause})"
+        ) from cause
+    if disabled_user:
+        try:
+            enable_user_agent(LABEL, domain=domain)
+        except (OSError, subprocess.CalledProcessError) as enable_error:
+            raise RuntimeError(
+                f"Incomplete rollback: failed to re-enable {user_service_target(LABEL, domain=domain)} ({enable_error}) after handoff error ({cause})"
+            ) from cause
+    if stopped_user:
+        try:
+            if not path_exists_strict(user_plist):
+                raise FileNotFoundError(str(user_plist))
+            reload_user_agent(user_plist, domain=domain)
+        except (OSError, subprocess.CalledProcessError) as reload_error:
+            raise RuntimeError(
+                f"Incomplete rollback: failed to reload {user_plist} ({reload_error}) after handoff error ({cause})"
+            ) from cause
+
+
+def service_target(label=LABEL, state_dir=None, system_launch_dir=None, user_launch_dir=None, uid=None):
+    usr_dir = (USER_DIR / "Library/LaunchAgents") if user_launch_dir is None else Path(user_launch_dir)
+    usr_plist = usr_dir / (label + ".plist")
+    resolved_uid = os.getuid() if uid is None else uid
+    if path_exists_strict(usr_plist):
+        return "gui/" + str(resolved_uid), usr_plist
+    sys_plist = matching_system_daemon_plist(label=label, state_dir=state_dir, system_launch_dir=system_launch_dir)
+    if sys_plist is not None:
+        return "system", sys_plist
+    return "gui/" + str(resolved_uid), usr_plist
+
+
+def launchctl_command(arguments, domain):
+    prefix = ["sudo", "launchctl"] if (domain == "system" and os.geteuid() != 0) else ["launchctl"]
+    return [*prefix, *arguments]
+
+
+def is_service_loaded(target, domain):
+    command = launchctl_command(["print", target], domain)
+    result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode == 0:
+        return True
+    if result.returncode in LAUNCHCTL_ABSENT_CODES:
+        return False
+    if result.returncode == LAUNCHCTL_NO_GUI_DOMAIN_CODE and domain.startswith("gui/") and target.startswith("gui/"):
+        return False
+    raise subprocess.CalledProcessError(result.returncode, command)
+
+
+def user_service_target(label, domain=None):
+    if domain and domain.startswith("gui/"):
+        resolved_uid = domain.split("/", 1)[1]
+    else:
+        resolved_uid = str(os.getuid())
+    return "user/" + resolved_uid + "/" + label
+
+
+def disable_user_agent(label, domain=None):
+    subprocess.run(["launchctl", "disable", user_service_target(label, domain=domain)], check=True)
+
+
+def enable_user_agent(label, domain=None):
+    subprocess.run(["launchctl", "enable", user_service_target(label, domain=domain)], check=True)
+
+
+def stop_user_agent(label, domain=None):
+    resolved_domain = ("gui/" + str(os.getuid())) if domain is None else domain
+    target = resolved_domain + "/" + label
+    if is_service_loaded(target, resolved_domain):
+        subprocess.run(["launchctl", "bootout", target], check=True)
+        return True
+    return False
+
+
+def reload_user_agent(user_plist, domain=None):
+    resolved_domain = ("gui/" + str(os.getuid())) if domain is None else domain
+    subprocess.run(["launchctl", "bootstrap", resolved_domain, str(user_plist)], check=True)
+
+
+def cleanup_legacy_tailscale_agent(user_launch_dir=None, domain=None):
+    if not has_tailscale_system_daemon():
+        return
+    ts_label = LABEL + ".tailscale"
+    usr_dir = (USER_DIR / "Library/LaunchAgents") if user_launch_dir is None else Path(user_launch_dir)
+    stop_user_agent(ts_label, domain=domain)
+    ts_plist = usr_dir / (ts_label + ".plist")
+    if path_exists_strict(ts_plist):
+        ts_plist.unlink()
 
 
 def request_with_headers(path, key, base=LOCAL_URL, payload=None, method=None, extra_headers=None):
@@ -1157,19 +1505,129 @@ def main():
         subprocess.run(["pbcopy"], input=credentials[key].encode(), check=True)
         print("Copied to clipboard.")
     elif args.action in ("start", "stop", "restart"):
-        domain = "gui/" + str(os.getuid())
-        if args.action == "restart":
-            subprocess.run(["launchctl", "kickstart", "-k", domain + "/" + LABEL], check=True)
-        elif args.action == "stop":
-            subprocess.run(["launchctl", "bootout", domain + "/" + LABEL], check=True)
-        else:
-            subprocess.run(["launchctl", "bootstrap", domain, str(USER_DIR / "Library/LaunchAgents" / (LABEL + ".plist"))], check=True)
+        with handoff_lock(STATE):
+            domain, plist_path = service_target()
+            if args.action == "restart":
+                subprocess.run(launchctl_command(["kickstart", "-k", domain + "/" + LABEL], domain), check=True)
+            elif args.action == "stop":
+                subprocess.run(launchctl_command(["bootout", domain + "/" + LABEL], domain), check=True)
+            else:
+                staged_daemon = staged_system_daemon_plist()
+                prepared_daemon = matching_system_daemon_plist()
+                backup_plist = STATE / BACKUP_USER_PLIST_NAME
+                if domain != "system" and (staged_daemon is not None or prepared_daemon is not None):
+                    existed_before = prepared_daemon is not None
+                    target_daemon = prepared_daemon if prepared_daemon is not None else (SYSTEM_LAUNCH_DIR / (LABEL + ".plist"))
+                    previous_system_bytes = target_daemon.read_bytes() if existed_before else None
+                    stopped_system = False
+                    disable_user_agent(LABEL, domain=domain)
+                    disabled_user = True
+                    stopped_user = False
+                    gui_target = domain + "/" + LABEL
+                    gui_state = "absent"
+                    try:
+                        stopped_user = stop_user_agent(LABEL, domain=domain)
+                        if stopped_user:
+                            gui_state = "unknown"
+                            if is_service_loaded(gui_target, domain):
+                                gui_state = "active"
+                                raise RuntimeError(f"GUI service {gui_target} remained active before park")
+                            gui_state = "absent"
+                        park_user_plist(plist_path, backup_plist)
+                        gui_state = "unknown"
+                        if is_service_loaded(gui_target, domain):
+                            gui_state = "active"
+                            raise RuntimeError(f"GUI service {gui_target} became active before system write")
+                        gui_state = "absent"
+                        if staged_daemon is not None:
+                            if existed_before and load_plist_dict(target_daemon) != load_plist_dict(staged_daemon) and is_service_loaded("system/" + LABEL, "system"):
+                                subprocess.run(launchctl_command(["bootout", "system/" + LABEL], "system"), check=True)
+                                stopped_system = True
+                                if is_service_loaded("system/" + LABEL, "system"):
+                                    stopped_system = False
+                                    raise RuntimeError(f"System service system/{LABEL} remained active before staged update")
+                            prepared_daemon = install_staged_system_plist(staged_daemon)
+                    except (OSError, RuntimeError, subprocess.CalledProcessError) as write_error:
+                        rollback_system_handoff(
+                            write_error,
+                            target_daemon,
+                            plist_path,
+                            backup_plist,
+                            existed_before=existed_before,
+                            stopped_user=stopped_user and gui_state == "absent",
+                            remove_plist=False,
+                            domain=domain,
+                            disabled_user=disabled_user,
+                            stopped_system=stopped_system,
+                            previous_system_bytes=previous_system_bytes,
+                        )
+                        raise
+                    prepared_daemon = target_daemon
+                    try:
+                        subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
+                        if is_service_loaded("system/" + LABEL, "system"):
+                            subprocess.run(launchctl_command(["kickstart", "-k", "system/" + LABEL], "system"), check=True)
+                        else:
+                            subprocess.run(launchctl_command(["bootstrap", "system", str(prepared_daemon)], "system"), check=True)
+                    except (OSError, subprocess.CalledProcessError) as start_error:
+                        rollback_system_handoff(
+                            start_error,
+                            prepared_daemon,
+                            plist_path,
+                            backup_plist,
+                            existed_before=existed_before,
+                            stopped_user=stopped_user,
+                            remove_plist=True,
+                            domain=domain,
+                            disabled_user=disabled_user,
+                            stopped_system=stopped_system,
+                            previous_system_bytes=previous_system_bytes,
+                        )
+                        raise
+                    if path_exists_strict(backup_plist):
+                        backup_plist.unlink()
+                    if staged_daemon is not None and path_exists_strict(staged_daemon):
+                        staged_daemon.unlink()
+                    cleanup_legacy_tailscale_agent(user_launch_dir=plist_path.parent, domain=domain)
+                elif domain == "system":
+                    gui_domain = "gui/" + str(os.getuid())
+                    gui_target = gui_domain + "/" + LABEL
+                    disable_user_agent(LABEL, domain=gui_domain)
+                    if stop_user_agent(LABEL, domain=gui_domain) and is_service_loaded(gui_target, gui_domain):
+                        raise RuntimeError(f"GUI service {gui_target} remained active before system start")
+                    previous_system_bytes = plist_path.read_bytes()
+                    stopped_system = False
+                    system_loaded = is_service_loaded("system/" + LABEL, "system")
+                    try:
+                        if staged_daemon is not None and load_plist_dict(plist_path) != load_plist_dict(staged_daemon):
+                            if system_loaded:
+                                subprocess.run(launchctl_command(["bootout", "system/" + LABEL], "system"), check=True)
+                                stopped_system = True
+                                if is_service_loaded("system/" + LABEL, "system"):
+                                    stopped_system = False
+                                    raise RuntimeError(f"System service system/{LABEL} remained active before staged update")
+                                system_loaded = False
+                            install_staged_system_plist(staged_daemon)
+                        if not system_loaded:
+                            subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
+                            subprocess.run(launchctl_command(["bootstrap", "system", str(plist_path)], "system"), check=True)
+                    except (OSError, RuntimeError, subprocess.CalledProcessError) as update_error:
+                        if stopped_system:
+                            restore_previous_system_daemon(update_error, plist_path, previous_system_bytes)
+                        raise
+                    if path_exists_strict(backup_plist):
+                        backup_plist.unlink()
+                    if staged_daemon is not None and path_exists_strict(staged_daemon):
+                        staged_daemon.unlink()
+                    cleanup_legacy_tailscale_agent()
+                else:
+                    enable_user_agent(LABEL, domain=domain)
+                    subprocess.run(launchctl_command(["bootstrap", domain, str(plist_path)], domain), check=True)
     elif args.action == "serve":
-        cli = tailscale_binary()
-        state = json.loads(subprocess.check_output([cli, "status", "--json"]))
+        state = json.loads(subprocess.check_output(tailscale_command(["status", "--json"])))
         if state.get("BackendState") != "Running":
             raise SystemExit("Sign in to Tailscale on the Mini first.")
-        subprocess.run([cli, "serve", "--bg", "--https=8317", LOCAL_URL], check=True)
+        subprocess.run(tailscale_command(["serve", "--bg", "--https=8317", LOCAL_URL]), check=True)
         hostname = state["Self"]["DNSName"].rstrip(".")
         credentials["remote_url"] = "https://" + hostname + ":8317"
         write_private(CONFIG / "secrets.json", credentials)
@@ -1206,7 +1664,15 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         main()
-    except (OSError, ValueError, urllib.error.URLError, subprocess.CalledProcessError) as error:
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        plistlib.InvalidFileException,
+        xml.parsers.expat.ExpatError,
+        urllib.error.URLError,
+        subprocess.CalledProcessError,
+    ) as error:
         # HTTPError.__str__ contains only the status, never request headers.
         print("hubctl:", error, file=sys.stderr)
         raise SystemExit(1)

@@ -58,7 +58,14 @@ class UpstreamSync(unittest.TestCase):
                     return "v8.0.59\n"
                 return "fixture-commit\n"
 
-            with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, COMMANDS=commands), \
+            with patch.multiple(
+                INSTALLER,
+                USER_DIR=home,
+                CONFIG=config,
+                STATE=state,
+                COMMANDS=commands,
+                SYSTEM_LAUNCH_DIR=home / "Library/LaunchDaemons",
+            ), \
                     patch.object(INSTALLER.subprocess, "run", side_effect=run), \
                     patch.object(INSTALLER.subprocess, "check_output", side_effect=check_output), \
                     patch.object(INSTALLER, "install_tailscale_login"), \

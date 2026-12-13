@@ -43,3 +43,14 @@ It selects the parser for the reset signals of that credential.
 
 **ColdSample** is a new session that goes to a credential with no fresh reset signal.
 Each such credential gets one sample in each observation window.
+
+# Boot daemon lifecycle
+
+**BootService** is a launchd job under `/Library/LaunchDaemons` that runs before user login.
+The Mini uses boot services for the proxy, the usage collector, and `tailscaled`.
+
+**LaunchDomain** is the launchd domain that owns one service, either `system` or `gui`.
+Each service runs in at most one domain at a time so port listeners and tunnels do not conflict.
+
+**PowerRecovery** is the macOS `pmset` policy that powers the Mini on after a power cut (`autorestart 1`) and prevents idle sleep (`sleep 0`).
+With `FileVault` enabled, power recovery waits for disk unlock before `system` daemons start.
