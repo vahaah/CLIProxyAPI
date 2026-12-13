@@ -361,6 +361,7 @@ def rollback_system_handoff(
     stopped_user,
     remove_plist,
     domain=None,
+    disabled_user=False,
     stopped_system=False,
     previous_system_bytes=None,
 ):
@@ -403,6 +404,13 @@ def rollback_system_handoff(
         raise RuntimeError(
             f"Incomplete rollback: failed to restore {user_plist} ({restore_error}) after handoff error ({cause})"
         ) from cause
+    if disabled_user:
+        try:
+            enable_user_agent(LABEL, domain=domain)
+        except (OSError, subprocess.CalledProcessError) as enable_error:
+            raise RuntimeError(
+                f"Incomplete rollback: failed to re-enable {user_service_target(LABEL, domain=domain)} ({enable_error}) after handoff error ({cause})"
+            ) from cause
     if stopped_user:
         try:
             if not path_exists_strict(user_plist):
@@ -441,6 +449,22 @@ def is_service_loaded(target, domain):
     if result.returncode == LAUNCHCTL_NO_GUI_DOMAIN_CODE and domain.startswith("gui/") and target.startswith("gui/"):
         return False
     raise subprocess.CalledProcessError(result.returncode, command)
+
+
+def user_service_target(label, domain=None):
+    if domain and domain.startswith("gui/"):
+        resolved_uid = domain.split("/", 1)[1]
+    else:
+        resolved_uid = str(os.getuid())
+    return "user/" + resolved_uid + "/" + label
+
+
+def disable_user_agent(label, domain=None):
+    subprocess.run(["launchctl", "disable", user_service_target(label, domain=domain)], check=True)
+
+
+def enable_user_agent(label, domain=None):
+    subprocess.run(["launchctl", "enable", user_service_target(label, domain=domain)], check=True)
 
 
 def stop_user_agent(label, domain=None):
@@ -1492,14 +1516,23 @@ def main():
                 prepared_daemon = matching_system_daemon_plist()
                 backup_plist = STATE / BACKUP_USER_PLIST_NAME
                 if domain != "system" and (staged_daemon is not None or prepared_daemon is not None):
-                    stopped_user = stop_user_agent(LABEL, domain=domain)
                     existed_before = prepared_daemon is not None
                     target_daemon = prepared_daemon if prepared_daemon is not None else (SYSTEM_LAUNCH_DIR / (LABEL + ".plist"))
                     previous_system_bytes = target_daemon.read_bytes() if existed_before else None
                     stopped_system = False
+                    disable_user_agent(LABEL, domain=domain)
+                    disabled_user = True
+                    stopped_user = False
                     gui_target = domain + "/" + LABEL
                     gui_state = "absent"
                     try:
+                        stopped_user = stop_user_agent(LABEL, domain=domain)
+                        if stopped_user:
+                            gui_state = "unknown"
+                            if is_service_loaded(gui_target, domain):
+                                gui_state = "active"
+                                raise RuntimeError(f"GUI service {gui_target} remained active before park")
+                            gui_state = "absent"
                         park_user_plist(plist_path, backup_plist)
                         gui_state = "unknown"
                         if is_service_loaded(gui_target, domain):
@@ -1523,6 +1556,7 @@ def main():
                             stopped_user=stopped_user and gui_state == "absent",
                             remove_plist=False,
                             domain=domain,
+                            disabled_user=disabled_user,
                             stopped_system=stopped_system,
                             previous_system_bytes=previous_system_bytes,
                         )
@@ -1544,6 +1578,7 @@ def main():
                             stopped_user=stopped_user,
                             remove_plist=True,
                             domain=domain,
+                            disabled_user=disabled_user,
                             stopped_system=stopped_system,
                             previous_system_bytes=previous_system_bytes,
                         )
@@ -1556,6 +1591,7 @@ def main():
                 elif domain == "system":
                     gui_domain = "gui/" + str(os.getuid())
                     gui_target = gui_domain + "/" + LABEL
+                    disable_user_agent(LABEL, domain=gui_domain)
                     if stop_user_agent(LABEL, domain=gui_domain) and is_service_loaded(gui_target, gui_domain):
                         raise RuntimeError(f"GUI service {gui_target} remained active before system start")
                     previous_system_bytes = plist_path.read_bytes()
@@ -1583,6 +1619,7 @@ def main():
                         staged_daemon.unlink()
                     cleanup_legacy_tailscale_agent()
                 else:
+                    enable_user_agent(LABEL, domain=domain)
                     subprocess.run(launchctl_command(["bootstrap", domain, str(plist_path)], domain), check=True)
     elif args.action == "serve":
         state = json.loads(subprocess.check_output(tailscale_command(["status", "--json"])))

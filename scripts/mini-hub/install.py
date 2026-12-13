@@ -587,6 +587,19 @@ def is_service_loaded(target, prefix=("launchctl",)):
     raise subprocess.CalledProcessError(result.returncode, command)
 
 
+def user_service_target(label, uid=None):
+    resolved_uid = os.getuid() if uid is None else uid
+    return "user/" + str(resolved_uid) + "/" + label
+
+
+def disable_user_agent(label, uid=None):
+    subprocess.run(["launchctl", "disable", user_service_target(label, uid=uid)], check=True)
+
+
+def enable_user_agent(label, uid=None):
+    subprocess.run(["launchctl", "enable", user_service_target(label, uid=uid)], check=True)
+
+
 def stop_user_agent(label):
     target = "gui/" + str(os.getuid()) + "/" + label
     if is_service_loaded(target):
@@ -717,6 +730,7 @@ def rollback_system_handoff(
     stopped_user,
     remove_plist,
     prefix=None,
+    disabled_user=False,
     stopped_system=False,
     previous_system_bytes=None,
 ):
@@ -760,6 +774,13 @@ def rollback_system_handoff(
         raise RuntimeError(
             f"Incomplete rollback: failed to restore {user_plist} ({restore_error}) after handoff error ({cause})"
         ) from cause
+    if disabled_user:
+        try:
+            enable_user_agent(LABEL)
+        except (OSError, subprocess.CalledProcessError) as enable_error:
+            raise RuntimeError(
+                f"Incomplete rollback: failed to re-enable {user_service_target(LABEL)} ({enable_error}) after handoff error ({cause})"
+            ) from cause
     if stopped_user:
         try:
             if not path_exists_strict(user_plist):
@@ -801,14 +822,23 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
         if not existed_before or staged_existed_before:
             private_write(staged_plist, plist_text, mode=0o600)
         try:
-            stopped_user = stop_user_agent(LABEL)
+            disable_user_agent(LABEL)
         except (OSError, subprocess.CalledProcessError):
             if not existed_before and not staged_existed_before and path_exists_strict(staged_plist):
                 staged_plist.unlink()
             raise
+        disabled_user = True
+        stopped_user = False
         gui_target = "gui/" + str(os.getuid()) + "/" + LABEL
         gui_state = "absent"
         try:
+            stopped_user = stop_user_agent(LABEL)
+            if stopped_user:
+                gui_state = "unknown"
+                if is_service_loaded(gui_target):
+                    gui_state = "active"
+                    raise RuntimeError(f"GUI service {gui_target} remained active before park")
+                gui_state = "absent"
             park_user_plist(user_plist, backup_plist)
             gui_state = "unknown"
             if is_service_loaded(gui_target):
@@ -831,6 +861,7 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
                 stopped_user=stopped_user and gui_state == "absent",
                 remove_plist=False,
                 prefix=prefix,
+                disabled_user=disabled_user,
                 stopped_system=stopped_system,
                 previous_system_bytes=previous_system_bytes,
             )
@@ -853,6 +884,7 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
                 stopped_user=stopped_user,
                 remove_plist=True,
                 prefix=prefix,
+                disabled_user=disabled_user,
                 stopped_system=stopped_system,
                 previous_system_bytes=previous_system_bytes,
             )
@@ -1000,6 +1032,7 @@ def main():
             plist_path = launch_dir / (LABEL + ".plist")
             private_write(plist_path, plistlib.dumps(service).decode())
             if not args.no_start:
+                enable_user_agent(LABEL)
                 domain = "gui/" + str(os.getuid())
                 if is_service_loaded(domain + "/" + LABEL):
                     subprocess.run(["launchctl", "kickstart", "-k", domain + "/" + LABEL], check=True)

@@ -858,8 +858,10 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertEqual([cmd for cmd in commands if cmd[:2] != ["sudo", "install"]], [
                 ["launchctl", "kickstart", "-k", "gui/501/" + HUBCTL.LABEL],
                 ["launchctl", "bootout", "gui/501/" + HUBCTL.LABEL],
+                ["launchctl", "disable", "user/501/" + HUBCTL.LABEL],
                 ["launchctl", "print", "gui/501/" + HUBCTL.LABEL],
                 ["launchctl", "bootout", "gui/501/" + HUBCTL.LABEL],
+                ["launchctl", "print", "gui/501/" + HUBCTL.LABEL],
                 ["launchctl", "print", "gui/501/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "enable", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "print", "system/" + HUBCTL.LABEL],
@@ -902,6 +904,8 @@ class MiniHubHelpersTest(unittest.TestCase):
                     return subprocess.CompletedProcess(cmd, 1)
                 if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
                     return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 113)
                 return subprocess.CompletedProcess(cmd, 0)
 
             with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
@@ -950,7 +954,12 @@ class MiniHubHelpersTest(unittest.TestCase):
                     INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True)
             self.assertTrue(user_plist.exists())
             self.assertFalse((system_daemons / (INSTALLER.LABEL + ".plist")).exists())
+            self.assertIn(["launchctl", "enable", "user/501/" + INSTALLER.LABEL], seen)
             self.assertIn(["launchctl", "bootstrap", "gui/501", str(user_plist)], seen)
+            self.assertLess(
+                seen.index(["launchctl", "enable", "user/501/" + INSTALLER.LABEL]),
+                seen.index(["launchctl", "bootstrap", "gui/501", str(user_plist)]),
+            )
 
             seen.clear()
             staged_plist = state / HUBCTL.STAGED_SYSTEM_PLIST_NAME
@@ -965,7 +974,12 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertTrue(user_plist.exists())
             self.assertTrue(staged_plist.exists())
             self.assertFalse((system_daemons / (HUBCTL.LABEL + ".plist")).exists())
+            self.assertIn(["launchctl", "enable", "user/501/" + INSTALLER.LABEL], seen)
             self.assertIn(["launchctl", "bootstrap", "gui/501", str(user_plist)], seen)
+            self.assertLess(
+                seen.index(["launchctl", "enable", "user/501/" + INSTALLER.LABEL]),
+                seen.index(["launchctl", "bootstrap", "gui/501", str(user_plist)]),
+            )
 
             seen.clear()
             with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
@@ -984,6 +998,8 @@ class MiniHubHelpersTest(unittest.TestCase):
                 seen.append(cmd)
                 if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
                     return subprocess.CompletedProcess(cmd, 1)
+                if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 113)
                 return subprocess.CompletedProcess(cmd, 0)
 
             seen.clear()
@@ -1479,9 +1495,16 @@ class MiniHubHelpersTest(unittest.TestCase):
                     backup_plist.unlink()
                 staged_plist.write_text(plistlib.dumps(service).decode())
                 seen = []
+                gui_loaded = True
 
                 def ok_run(cmd, **kwargs):
+                    nonlocal gui_loaded
                     seen.append(cmd)
+                    if cmd[-2:] == ["bootout", "gui/501/" + INSTALLER.LABEL]:
+                        gui_loaded = False
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
                     if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
                         return subprocess.CompletedProcess(cmd, 113)
                     return subprocess.CompletedProcess(cmd, 0)
@@ -1506,7 +1529,12 @@ class MiniHubHelpersTest(unittest.TestCase):
                 self.assertFalse(daemon_plist.exists(), mode)
                 self.assertFalse(backup_plist.exists(), mode)
                 self.assertIn(["sudo", "launchctl", "print", "system/" + INSTALLER.LABEL], seen)
-                self.assertIn(["launchctl", "bootstrap", "gui/501", str(user_plist)], seen)
+                self.assertIn(["launchctl", "enable", "user/501/" + INSTALLER.LABEL], seen)
+            self.assertIn(["launchctl", "bootstrap", "gui/501", str(user_plist)], seen)
+            self.assertLess(
+                seen.index(["launchctl", "enable", "user/501/" + INSTALLER.LABEL]),
+                seen.index(["launchctl", "bootstrap", "gui/501", str(user_plist)]),
+            )
 
             for mode in ("install", "hubctl"):
                 user_plist.write_text("active user proxy agent")
@@ -1514,12 +1542,16 @@ class MiniHubHelpersTest(unittest.TestCase):
                     backup_plist.unlink()
                 staged_plist.write_text(plistlib.dumps(service).decode())
                 gui_dir_locked = False
+                gui_loaded = True
 
                 def lock_gui_after_bootout(cmd, **kwargs):
-                    nonlocal gui_dir_locked
+                    nonlocal gui_dir_locked, gui_loaded
                     if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
                         return subprocess.CompletedProcess(cmd, 113)
+                    if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 113)
                     if "bootout" in cmd:
+                        gui_loaded = False
                         gui_dir_locked = True
                     return subprocess.CompletedProcess(cmd, 0)
 
@@ -2308,6 +2340,65 @@ class MiniHubHelpersTest(unittest.TestCase):
                     staged_plist.unlink()
                 if mode == "hubctl":
                     staged_plist.write_text(plistlib.dumps(service).decode())
+                gui_disabled = False
+                gui_loaded = False
+                seen = []
+
+                def disable_blocks_login_run(cmd, **kwargs):
+                    nonlocal gui_disabled
+                    seen.append(cmd)
+                    if cmd == ["launchctl", "disable", "user/501/" + INSTALLER.LABEL]:
+                        gui_disabled = True
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if cmd == ["launchctl", "enable", "user/501/" + INSTALLER.LABEL]:
+                        gui_disabled = False
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 0 if gui_loaded else 112)
+                    if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 1)
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                orig_park = INSTALLER.park_user_plist if mode == "install" else HUBCTL.park_user_plist
+
+                def login_and_interrupt_after_park(u, b):
+                    nonlocal gui_loaded
+                    if not gui_disabled:
+                        gui_loaded = True
+                    orig_park(u, b)
+                    raise KeyboardInterrupt("interrupted right after park")
+
+                if mode == "install":
+                    with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                            patch.object(INSTALLER.subprocess, "run", side_effect=disable_blocks_login_run), \
+                            patch.object(INSTALLER, "park_user_plist", side_effect=login_and_interrupt_after_park), \
+                            patch.object(INSTALLER.os, "getuid", return_value=501), \
+                            patch.object(INSTALLER.os, "geteuid", return_value=501):
+                        with self.assertRaises(KeyboardInterrupt):
+                            INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+                else:
+                    with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                            patch.object(HUBCTL.subprocess, "run", side_effect=disable_blocks_login_run), \
+                            patch.object(HUBCTL, "park_user_plist", side_effect=login_and_interrupt_after_park), \
+                            patch.object(HUBCTL.os, "getuid", return_value=501), \
+                            patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                            patch.object(sys, "argv", ["hubctl", "start"]):
+                        with self.assertRaises(KeyboardInterrupt):
+                            HUBCTL.main()
+                self.assertIn(["launchctl", "disable", "user/501/" + INSTALLER.LABEL], seen, mode)
+                self.assertTrue(gui_disabled, mode)
+                self.assertFalse(gui_loaded, mode)
+
+            for mode in ("install", "hubctl"):
+                user_plist.write_text("active user proxy agent")
+                if daemon_plist.exists():
+                    daemon_plist.unlink()
+                if backup_plist.exists():
+                    backup_plist.unlink()
+                if staged_plist.exists():
+                    staged_plist.unlink()
+                if mode == "hubctl":
+                    staged_plist.write_text(plistlib.dumps(service).decode())
                 gui_probes = 0
                 seen = []
 
@@ -2886,6 +2977,7 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertEqual(commands, [
                 ["sudo", "launchctl", "kickstart", "-k", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "bootout", "system/" + HUBCTL.LABEL],
+                ["launchctl", "disable", "user/501/" + HUBCTL.LABEL],
                 ["launchctl", "print", "gui/501/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "print", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "enable", "system/" + HUBCTL.LABEL],
