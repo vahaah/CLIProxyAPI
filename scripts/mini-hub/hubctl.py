@@ -1312,14 +1312,16 @@ def main():
             if domain != "system" and (staged_daemon is not None or prepared_daemon is not None):
                 stop_user_agent(LABEL, domain=domain)
                 existed_before = prepared_daemon is not None
+                target_daemon = prepared_daemon if prepared_daemon is not None else (SYSTEM_LAUNCH_DIR / (LABEL + ".plist"))
                 parked = park_user_plist(plist_path, backup_plist)
                 try:
                     if staged_daemon is not None:
                         prepared_daemon = install_staged_system_plist(staged_daemon)
                 except (OSError, subprocess.CalledProcessError):
-                    if parked and not existed_before and (prepared_daemon is None or not prepared_daemon.exists()):
+                    if parked and not existed_before and not target_daemon.exists():
                         restore_user_plist(plist_path, backup_plist)
                     raise
+                prepared_daemon = target_daemon
                 try:
                     subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
                     if is_service_loaded("system/" + LABEL, "system"):

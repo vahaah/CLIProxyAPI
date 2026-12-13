@@ -1112,6 +1112,27 @@ class MiniHubHelpersTest(unittest.TestCase):
             with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons):
                 self.assertEqual(HUBCTL.service_target(), ("system", daemon_plist))
 
+            daemon_plist.unlink()
+            user_plist.write_text("active user proxy agent")
+            staged_plist.write_text(plistlib.dumps(service).decode())
+
+            def fail_after_copy(cmd, **kwargs):
+                if cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
+                    raise subprocess.CalledProcessError(1, cmd)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=fail_after_copy), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["hubctl", "start"]):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    HUBCTL.main()
+            self.assertTrue(daemon_plist.exists())
+            self.assertFalse(user_plist.exists())
+            self.assertTrue((state / HUBCTL.BACKUP_USER_PLIST_NAME).exists())
+
     def test_subsequent_install_detects_system_daemon_without_recreating_user_agent(self):
         """[control:boot-system-daemon-autodetect]"""
         with tempfile.TemporaryDirectory() as temporary:
