@@ -251,6 +251,17 @@ def stop_user_agent(label, domain=None):
         subprocess.run(["launchctl", "bootout", target], check=True)
 
 
+def cleanup_legacy_tailscale_agent(user_launch_dir=None, domain=None):
+    if not has_tailscale_system_daemon():
+        return
+    ts_label = LABEL + ".tailscale"
+    usr_dir = (USER_DIR / "Library/LaunchAgents") if user_launch_dir is None else Path(user_launch_dir)
+    stop_user_agent(ts_label, domain=domain)
+    ts_plist = usr_dir / (ts_label + ".plist")
+    if ts_plist.exists():
+        ts_plist.unlink()
+
+
 def request_with_headers(path, key, base=LOCAL_URL, payload=None, method=None, extra_headers=None):
     headers = {"Authorization": "Bearer " + key}
     if extra_headers:
@@ -1296,12 +1307,11 @@ def main():
                     plist_path.unlink()
                 if staged_daemon is not None and staged_daemon.exists():
                     staged_daemon.unlink()
-                if has_tailscale_system_daemon():
-                    ts_label = LABEL + ".tailscale"
-                    stop_user_agent(ts_label, domain=domain)
-                    ts_plist = plist_path.parent / (ts_label + ".plist")
-                    if ts_plist.exists():
-                        ts_plist.unlink()
+                cleanup_legacy_tailscale_agent(user_launch_dir=plist_path.parent, domain=domain)
+            elif domain == "system":
+                if not is_service_loaded("system/" + LABEL, "system"):
+                    subprocess.run(launchctl_command(["bootstrap", "system", str(plist_path)], "system"), check=True)
+                cleanup_legacy_tailscale_agent()
             else:
                 subprocess.run(launchctl_command(["bootstrap", domain, str(plist_path)], domain), check=True)
     elif args.action == "serve":

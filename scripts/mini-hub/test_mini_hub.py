@@ -932,6 +932,70 @@ class MiniHubHelpersTest(unittest.TestCase):
                     HUBCTL.main()
                 self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
 
+    def test_hubctl_start_retry_finishes_pending_tailscale_cleanup_without_double_bootstrap(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".config/cliproxyapi-mini"
+            state = home / ".local/share/cliproxyapi-mini"
+            user_agents = home / "Library/LaunchAgents"
+            system_daemons = home / "Library/LaunchDaemons"
+            for directory in (config, state, user_agents, system_daemons):
+                directory.mkdir(parents=True)
+            (config / "secrets.json").write_text(json.dumps({"api_key": "a", "management_key": "m"}))
+            staged_plist = state / HUBCTL.STAGED_SYSTEM_PLIST_NAME
+            staged_plist.write_text(plistlib.dumps({"Label": HUBCTL.LABEL, "WorkingDirectory": str(state)}).decode())
+            user_plist = user_agents / (HUBCTL.LABEL + ".plist")
+            user_plist.write_text("active user proxy agent")
+            (system_daemons / "homebrew.mxcl.tailscale.plist").write_text("legacy brew tailscaled")
+            ts_agent = user_agents / (HUBCTL.LABEL + ".tailscale.plist")
+            ts_agent.write_text("legacy tailscale app agent")
+
+            system_loaded = False
+            ts_bootout_attempts = 0
+            retry_commands = []
+
+            def fake_run(cmd, **kwargs):
+                nonlocal system_loaded, ts_bootout_attempts
+                if cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 0 if system_loaded else 113)
+                if "bootstrap" in cmd and "system" in cmd:
+                    if system_loaded:
+                        raise subprocess.CalledProcessError(5, cmd)
+                    system_loaded = True
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["bootout", "gui/501/" + HUBCTL.LABEL + ".tailscale"]:
+                    ts_bootout_attempts += 1
+                    if ts_bootout_attempts == 1:
+                        raise subprocess.CalledProcessError(1, cmd)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=fake_run), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["hubctl", "start"]):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    HUBCTL.main()
+            self.assertTrue(system_loaded)
+            self.assertTrue(ts_agent.exists())
+
+            def record_retry(cmd, **kwargs):
+                retry_commands.append(cmd)
+                return fake_run(cmd, **kwargs)
+
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=record_retry), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["hubctl", "start"]):
+                HUBCTL.main()
+
+            self.assertFalse(ts_agent.exists())
+            self.assertFalse(any("bootstrap" in cmd for cmd in retry_commands), retry_commands)
+
     def test_subsequent_install_detects_system_daemon_without_recreating_user_agent(self):
         """[control:boot-system-daemon-autodetect]"""
         with tempfile.TemporaryDirectory() as temporary:
@@ -1009,8 +1073,10 @@ class MiniHubHelpersTest(unittest.TestCase):
 
             commands = []
 
-            def fake_run(cmd, check=False):
+            def fake_run(cmd, **kwargs):
                 commands.append(cmd)
+                if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 113)
                 return subprocess.CompletedProcess(cmd, 0)
 
             with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
@@ -1024,6 +1090,7 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertEqual(commands, [
                 ["sudo", "launchctl", "kickstart", "-k", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "bootout", "system/" + HUBCTL.LABEL],
+                ["sudo", "launchctl", "print", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)],
             ])
 
