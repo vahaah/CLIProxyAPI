@@ -21,7 +21,7 @@
   "category": {
     "carrier": {
       "kind": "artifact",
-      "contract": "Installing or updating the Mini hub in system-daemon mode serializes handoffs with flock, validates existing plists before any handoff, stages --no-start plists outside /Library/LaunchDaemons, checks launchd paths strictly with os.lstat, parks the GUI plist atomically inside the rollback boundary, probes system job absence before rollback removal, restores and reloads GUI only when system is absent, and retries pending Tailscale cleanup cleanly."
+      "contract": "Installing or updating the Mini hub acquires STATE/.handoff.lock before shared file or binary writes, validates existing plists for Label and WorkingDirectory, stages first and GUI-migrated --no-start plists in STATE, parks the GUI plist atomically inside the rollback boundary, re-probes GUI absence before writing /Library/LaunchDaemons as raw bytes, probes system job absence before rollback removal, restores and reloads GUI only when system is absent, and retries pending Tailscale cleanup cleanly."
     },
     "objects": [
       {"name": "BootService", "link": {"path": "scripts/mini-hub/install.py", "symbol": "build_service_plist"}},

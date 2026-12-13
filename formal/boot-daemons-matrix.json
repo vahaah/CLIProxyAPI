@@ -17,7 +17,9 @@
         "boot-strict-exists",
         "boot-handoff-serialized",
         "boot-park-rollback",
-        "boot-binary-plist"
+        "boot-binary-plist",
+        "boot-login-race",
+        "boot-first-no-start"
       ]
     }
   ],

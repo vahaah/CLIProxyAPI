@@ -19,11 +19,11 @@ Replace `/Applications/Tailscale.app` and its login agent with Homebrew `tailsca
 Configure `tailscaled` with `--operator=vahaah`, `--advertise-exit-node`, and `tailscale serve` for loopback ports `8317` and `8318`.
 Keep `FileVault` enabled and set `pmset -a autorestart 1` and `pmset -a sleep 0`.
 
-Stage `--system-daemon --no-start` and direct `--system-daemon` plists inside `STATE` before moving the user agent plist.
-Hold an exclusive lock in `STATE/.handoff.lock` across domain detection and both system and GUI lifecycle paths.
+Stage first and GUI-migrated `--system-daemon --no-start` plists and direct `--system-daemon` plists inside `STATE` before any move of the user agent plist.
+Hold an exclusive lock in `STATE/.handoff.lock` before shared file writes, binary builds, domain detection, and both system and GUI paths.
 Validate existing system and staged plists for `Label` and `WorkingDirectory` before any handoff step, and handle valid binary plists as raw bytes.
 Check launchd plist paths with `os.lstat` so only `FileNotFoundError` counts as absent.
-Fail closed on plist read and `launchctl print` errors, and probe `system/` absence before rollback removes the system plist or reloads GUI.
+Re-probe `gui/<uid>` after the move of the user plist before writing `/Library/LaunchDaemons/`, and probe `system/` absence before rollback removes the system plist or reloads GUI.
 
 ### Formal claim
 
@@ -44,14 +44,15 @@ This contract declares two artifact arrows and no composite, functor, or monad.
 
 ### Implementation correspondence
 
-`scripts/mini-hub/install.py:install_system_daemon` validates existing plists, stages the system plist in `STATE`, parks the GUI plist atomically, and writes `/Library/LaunchDaemons/com.vahaah.cliproxyapi-mini.plist` as raw bytes.
-`scripts/mini-hub/install.py:main` holds `STATE/.handoff.lock` across domain detection and both system and GUI paths, and rejects absent or mismatched `Label` or `WorkingDirectory` fields.
+`scripts/mini-hub/install.py:install_system_daemon` validates existing plists, stages first and GUI-migrated `--no-start` plists in `STATE`, parks the GUI plist atomically, re-probes `gui/<uid>`, and writes `/Library/LaunchDaemons/com.vahaah.cliproxyapi-mini.plist` as raw bytes.
+`scripts/mini-hub/install.py:main` holds `STATE/.handoff.lock` before shared writes, binary builds, and both system and GUI paths, and rejects absent or mismatched `Label` or `WorkingDirectory` fields.
 It inspects launchd plist paths with `os.lstat`, and treats only `FileNotFoundError`, codes `113` and `3` from `launchctl print`, and `gui/` code `112` as absent.
 In `rollback_system_handoff`, it probes `system/` absence before removal, restores the parked GUI plist, and reloads a stopped user agent.
 `scripts/mini-hub/install.py:install_tailscale_login` recognizes `sh.brew.tailscale`, `homebrew.mxcl.tailscale`, and `com.tailscale.tailscaled`, and removes the legacy `Tailscale.app` login agent when `start` is true.
 
 `scripts/mini-hub/hubctl.py:service_target` uses `os.lstat`, propagates plist read, parse, and field errors, and keeps `stop` and `restart` on `gui/<uid>` while a user agent plist exists.
-`hubctl start` acquires `STATE/.handoff.lock`, copies validated staged plists as raw bytes, runs the same rollback-guarded handoff, and retries Tailscale cleanup without duplicate `bootstrap`.
+`hubctl start` acquires `STATE/.handoff.lock`, re-probes `gui/<uid>` after the move of the user plist, and copies validated staged plists as raw bytes.
+It then runs the rollback-guarded handoff and retries Tailscale cleanup without duplicate `bootstrap`.
 `tailscale_binary` selects `/opt/homebrew/bin/tailscale` before `PATH` shims.
 `formal/check_usage_tracking.py:check_usage_tracking` uses `os.lstat` to validate `/Library/LaunchDaemons/com.vahaah.cliproxyapi-mini.usage-keeper.plist` when installed and rejects a duplicate user agent.
 
