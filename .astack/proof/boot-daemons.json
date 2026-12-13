@@ -3,7 +3,7 @@
   "change": "Run proxy, usage collector, and Tailscale as pre-login system LaunchDaemons",
   "base": "d77631fe102031571a5a34a501718943e95a8150",
   "scope": [
-    {"path": "**", "obligation": "BOOT-1", "modelRefs": ["PrepareSystemDaemon", "HandoffStopGui", "HandoffParkGuiFail", "HandoffParkGui", "HandoffWriteSystem", "HandoffBootstrapRegisteredFail", "HandoffRollbackRemoveFail", "HandoffRollbackRemoveSystem", "HandoffRestoreGui", "HandoffStartSuccess", "RetryStartCleanup", "PlainUpdateBlocked", "InstallUpdate"]}
+    {"path": "**", "obligation": "BOOT-1", "modelRefs": ["PrepareSystemDaemon", "HandoffDisableGui", "HandoffStopGui", "HandoffParkGuiFail", "HandoffParkGui", "HandoffWriteSystem", "HandoffBootstrapRegisteredFail", "HandoffRollbackRemoveFail", "HandoffRollbackRemoveSystem", "HandoffRestoreGui", "HandoffStartSuccess", "RetryStartCleanup", "PlainUpdateBlocked", "InstallUpdate"]}
   ],
   "domain": {
     "context": "Boot daemon lifecycle",
@@ -21,7 +21,7 @@
   "category": {
     "carrier": {
       "kind": "artifact",
-      "contract": "Installing or updating the Mini hub acquires STATE/.handoff.lock before shared file or binary writes, validates existing plists for Label and WorkingDirectory, stages first and GUI-migrated --no-start plists in STATE, parks the GUI plist atomically inside the rollback boundary, re-probes GUI absence before writing /Library/LaunchDaemons as raw bytes, applies differing staged daemon bytes on system start retry, always probes system job absence before rollback removal, GUI restore, or GUI reload, selects /var/run/tailscaled.socket for system Tailscale Serve, and retries pending Tailscale cleanup cleanly."
+      "contract": "Installing or updating the Mini hub acquires STATE/.handoff.lock before shared file or binary writes, validates existing plists for Label and WorkingDirectory, stages --no-start and pending-stage plists in STATE, disables user/<uid> before stopping and atomically parking the GUI plist inside the rollback boundary, boots out an active system job before writing changed plist definitions and restores the previous job if replacement or bootstrap fails, always probes system job absence before rollback removal, GUI restore, re-enable, or GUI reload, selects /var/run/tailscaled.socket for system Tailscale Serve, and retries pending Tailscale cleanup cleanly."
     },
     "objects": [
       {"name": "BootService", "link": {"path": "scripts/mini-hub/install.py", "symbol": "build_service_plist"}},
@@ -72,6 +72,7 @@
     ],
     "relation": [
       {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "install_system_daemon"}, "modelAction": "PrepareSystemDaemon"},
+      {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "disable_user_agent"}, "modelAction": "HandoffDisableGui"},
       {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "stop_user_agent"}, "modelAction": "HandoffStopGui"},
       {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "park_user_plist"}, "modelAction": "HandoffParkGui"},
       {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "write_system_plist"}, "modelAction": "HandoffWriteSystem"},
@@ -123,6 +124,14 @@
       "replacement": "proxy_files' = proxy_files \\cup {\"backup\"}",
       "defect": "Writing the system plist while keeping the GUI plist in ~/Library/LaunchAgents allows an interruption or power cut between writes to leave both auto-load plists on disk.",
       "expect": {"kind": "invariant", "name": "SingleDomainActive"}
+    },
+    {
+      "file": "formal/BootDaemons.tla",
+      "action": "HandoffParkGui",
+      "original": "/\\ gui_disabled = TRUE /\\ proxy_loaded = {}",
+      "replacement": "/\\ TRUE",
+      "defect": "Moving the GUI plist out of ~/Library/LaunchAgents without disabling the user service and confirming GUI absence allows a concurrent login to leave a loaded user job with no startup plist.",
+      "expect": {"kind": "invariant", "name": "LoadedHasPlist"}
     },
     {
       "file": "formal/BootDaemons.tla",
