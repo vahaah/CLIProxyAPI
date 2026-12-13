@@ -2822,10 +2822,19 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertLess(install_idx, executed.index(bootstrap_cmd))
             self.assertNotIn(["sudo", "launchctl", "kickstart", "-k", "system/" + HUBCTL.LABEL], executed)
 
-            for path_kind in ("install_copy_fail", "install_bootstrap_fail", "hubctl_gui_copy_fail", "hubctl_system_copy_fail", "hubctl_system_bootstrap_fail"):
+            for path_kind in (
+                "install_copy_fail",
+                "install_bootstrap_fail",
+                "install_post_bootout_probe_fail",
+                "hubctl_gui_copy_fail",
+                "hubctl_gui_post_bootout_probe_fail",
+                "hubctl_system_copy_fail",
+                "hubctl_system_bootstrap_fail",
+                "hubctl_system_post_bootout_probe_fail",
+            ):
                 daemon_plist.write_text(plistlib.dumps(stale_plist).decode())
                 user_plist = user_agents / (HUBCTL.LABEL + ".plist")
-                if path_kind == "hubctl_gui_copy_fail":
+                if path_kind.startswith("hubctl_gui_"):
                     user_plist.write_text("active user proxy agent")
                 elif user_plist.exists():
                     user_plist.unlink()
@@ -2840,9 +2849,10 @@ class MiniHubHelpersTest(unittest.TestCase):
                 system_loaded = True
                 loaded_args = stale_plist["ProgramArguments"]
                 fail_once = True
+                saw_bootout = False
 
                 def fail_update_run(cmd, **kwargs):
-                    nonlocal system_loaded, loaded_args, fail_once
+                    nonlocal system_loaded, loaded_args, fail_once, saw_bootout
                     executed.append(cmd)
                     if cmd[0] == "go":
                         Path(cmd[cmd.index("-o") + 1]).write_bytes(b"proxy-bin")
@@ -2856,8 +2866,12 @@ class MiniHubHelpersTest(unittest.TestCase):
                     if len(cmd) >= 2 and cmd[-2] == "print" and cmd[-1].startswith("gui/"):
                         return subprocess.CompletedProcess(cmd, 113)
                     if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                        if saw_bootout and fail_once and path_kind.endswith("_post_bootout_probe_fail"):
+                            fail_once = False
+                            return subprocess.CompletedProcess(cmd, 1)
                         return subprocess.CompletedProcess(cmd, 0 if system_loaded else 113)
                     if cmd[-2:] == ["bootout", "system/" + INSTALLER.LABEL]:
+                        saw_bootout = True
                         system_loaded = False
                         loaded_args = None
                         return subprocess.CompletedProcess(cmd, 0)

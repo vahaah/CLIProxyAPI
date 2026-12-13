@@ -1542,9 +1542,10 @@ def main():
                         if staged_daemon is not None:
                             if existed_before and load_plist_dict(target_daemon) != load_plist_dict(staged_daemon) and is_service_loaded("system/" + LABEL, "system"):
                                 subprocess.run(launchctl_command(["bootout", "system/" + LABEL], "system"), check=True)
-                                if is_service_loaded("system/" + LABEL, "system"):
-                                    raise RuntimeError(f"System service system/{LABEL} remained active before staged update")
                                 stopped_system = True
+                                if is_service_loaded("system/" + LABEL, "system"):
+                                    stopped_system = False
+                                    raise RuntimeError(f"System service system/{LABEL} remained active before staged update")
                             prepared_daemon = install_staged_system_plist(staged_daemon)
                     except (OSError, RuntimeError, subprocess.CalledProcessError) as write_error:
                         rollback_system_handoff(
@@ -1601,9 +1602,10 @@ def main():
                         if staged_daemon is not None and load_plist_dict(plist_path) != load_plist_dict(staged_daemon):
                             if system_loaded:
                                 subprocess.run(launchctl_command(["bootout", "system/" + LABEL], "system"), check=True)
-                                if is_service_loaded("system/" + LABEL, "system"):
-                                    raise RuntimeError(f"System service system/{LABEL} remained active before staged update")
                                 stopped_system = True
+                                if is_service_loaded("system/" + LABEL, "system"):
+                                    stopped_system = False
+                                    raise RuntimeError(f"System service system/{LABEL} remained active before staged update")
                                 system_loaded = False
                             install_staged_system_plist(staged_daemon)
                         if not system_loaded:

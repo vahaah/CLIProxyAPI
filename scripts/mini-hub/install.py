@@ -847,9 +847,10 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
             gui_state = "absent"
             if plist_changed and is_service_loaded("system/" + LABEL, prefix=prefix):
                 subprocess.run([*prefix, "bootout", "system/" + LABEL], check=True)
-                if is_service_loaded("system/" + LABEL, prefix=prefix):
-                    raise RuntimeError(f"System service system/{LABEL} remained active before plist update")
                 stopped_system = True
+                if is_service_loaded("system/" + LABEL, prefix=prefix):
+                    stopped_system = False
+                    raise RuntimeError(f"System service system/{LABEL} remained active before plist update")
             write_system_plist(plist_path, plist_text)
         except (OSError, RuntimeError, subprocess.CalledProcessError) as write_error:
             rolled_back = rollback_system_handoff(
