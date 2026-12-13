@@ -182,6 +182,14 @@ def launchctl_command(arguments, domain):
     return [*prefix, *arguments]
 
 
+def stop_user_agent(label, domain=None):
+    resolved_domain = ("gui/" + str(os.getuid())) if domain is None else domain
+    target = resolved_domain + "/" + label
+    loaded = subprocess.run(["launchctl", "print", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    if loaded:
+        subprocess.run(["launchctl", "bootout", target], check=True)
+
+
 def request_with_headers(path, key, base=LOCAL_URL, payload=None, method=None, extra_headers=None):
     headers = {"Authorization": "Bearer " + key}
     if extra_headers:
@@ -1204,8 +1212,16 @@ def main():
             prepared_daemon = matching_system_daemon_plist()
             if domain != "system" and prepared_daemon is not None and plist_path.exists():
                 subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
-                subprocess.run(["launchctl", "bootout", domain + "/" + LABEL], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                subprocess.run(launchctl_command(["bootstrap", "system", str(prepared_daemon)], "system"), check=True)
+                stop_user_agent(LABEL, domain=domain)
+                registered = subprocess.run(
+                    launchctl_command(["print", "system/" + LABEL], "system"),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                ).returncode == 0
+                if registered:
+                    subprocess.run(launchctl_command(["kickstart", "-k", "system/" + LABEL], "system"), check=True)
+                else:
+                    subprocess.run(launchctl_command(["bootstrap", "system", str(prepared_daemon)], "system"), check=True)
                 plist_path.unlink()
             else:
                 subprocess.run(launchctl_command(["bootstrap", domain, str(plist_path)], domain), check=True)

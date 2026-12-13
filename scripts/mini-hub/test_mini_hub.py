@@ -734,6 +734,8 @@ class MiniHubHelpersTest(unittest.TestCase):
 
             def fake_run(cmd, **kwargs):
                 commands.append(cmd)
+                if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 113)
                 return subprocess.CompletedProcess(cmd, 0)
 
             with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
@@ -753,9 +755,90 @@ class MiniHubHelpersTest(unittest.TestCase):
                 ["launchctl", "kickstart", "-k", "gui/501/" + HUBCTL.LABEL],
                 ["launchctl", "bootout", "gui/501/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "enable", "system/" + HUBCTL.LABEL],
+                ["launchctl", "print", "gui/501/" + HUBCTL.LABEL],
                 ["launchctl", "bootout", "gui/501/" + HUBCTL.LABEL],
+                ["sudo", "launchctl", "print", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)],
             ])
+
+    def test_handoff_stops_on_bootout_or_bootstrap_error_and_keeps_user_plist(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".config/cliproxyapi-mini"
+            state = home / ".local/share/cliproxyapi-mini"
+            user_agents = home / "Library/LaunchAgents"
+            system_daemons = home / "Library/LaunchDaemons"
+            for directory in (config, state, user_agents, system_daemons):
+                directory.mkdir(parents=True)
+            (config / "secrets.json").write_text(json.dumps({"api_key": "a", "management_key": "m"}))
+            user_plist = user_agents / (INSTALLER.LABEL + ".plist")
+            user_plist.write_text("active user proxy agent")
+            service = INSTALLER.build_service_plist(
+                state / "bin/cli-proxy-api",
+                config / "config.yaml",
+                state / "logs",
+                state_dir=state,
+                system_daemon=True,
+                home_dir=home,
+            )
+
+            seen = []
+
+            def fail_bootout(cmd, **kwargs):
+                seen.append(cmd)
+                if cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
+                    return subprocess.CompletedProcess(cmd, 0)
+                if "bootout" in cmd:
+                    if kwargs.get("check"):
+                        raise subprocess.CalledProcessError(1, cmd)
+                    return subprocess.CompletedProcess(cmd, 1)
+                if cmd[-2:] == ["print", "gui/501/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 0)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(INSTALLER.subprocess, "run", side_effect=fail_bootout), \
+                    patch.object(INSTALLER.os, "getuid", return_value=501), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True)
+            self.assertTrue(user_plist.exists())
+            self.assertFalse(any("bootstrap" in cmd or "kickstart" in cmd for cmd in seen), seen)
+
+            seen.clear()
+
+            def fail_bootstrap(cmd, **kwargs):
+                seen.append(cmd)
+                if cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 113)
+                if "bootstrap" in cmd:
+                    if kwargs.get("check"):
+                        raise subprocess.CalledProcessError(5, cmd)
+                    return subprocess.CompletedProcess(cmd, 5)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(INSTALLER.subprocess, "run", side_effect=fail_bootstrap), \
+                    patch.object(INSTALLER.os, "getuid", return_value=501), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True)
+            self.assertTrue(user_plist.exists())
+
+            seen.clear()
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=fail_bootout), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["hubctl", "start"]):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    HUBCTL.main()
+            self.assertTrue(user_plist.exists())
+            self.assertFalse(any("bootstrap" in cmd or "kickstart" in cmd for cmd in seen), seen)
 
     def test_subsequent_install_detects_system_daemon_without_recreating_user_agent(self):
         """[control:boot-system-daemon-autodetect]"""

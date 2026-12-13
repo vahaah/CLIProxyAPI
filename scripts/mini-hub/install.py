@@ -541,10 +541,17 @@ def write_system_plist(plist_path, content):
     return True
 
 
-def remove_user_agent(launch_dir, label):
-    plist_path = Path(launch_dir) / (label + ".plist")
+def stop_user_agent(label):
     domain = "gui/" + str(os.getuid())
-    subprocess.run(["launchctl", "bootout", domain + "/" + label], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    target = domain + "/" + label
+    loaded = subprocess.run(["launchctl", "print", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    if loaded:
+        subprocess.run(["launchctl", "bootout", target], check=True)
+
+
+def remove_user_agent(launch_dir, label):
+    stop_user_agent(label)
+    plist_path = Path(launch_dir) / (label + ".plist")
     if plist_path.exists():
         plist_path.unlink()
 
@@ -554,14 +561,17 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
     plist_path = target_dir / (LABEL + ".plist")
     write_system_plist(plist_path, plistlib.dumps(service).decode())
     if start:
-        remove_user_agent(user_launch_dir, LABEL)
         prefix = launchctl_prefix("system")
         subprocess.run([*prefix, "enable", "system/" + LABEL], check=True)
+        stop_user_agent(LABEL)
         registered = subprocess.run([*prefix, "print", "system/" + LABEL], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
         if registered:
             subprocess.run([*prefix, "kickstart", "-k", "system/" + LABEL], check=True)
         else:
             subprocess.run([*prefix, "bootstrap", "system", str(plist_path)], check=True)
+        user_plist = Path(user_launch_dir) / (LABEL + ".plist")
+        if user_plist.exists():
+            user_plist.unlink()
     return plist_path
 
 
