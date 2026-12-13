@@ -1960,6 +1960,76 @@ class MiniHubHelpersTest(unittest.TestCase):
                 self.assertFalse(backup_plist.exists(), mode)
                 self.assertFalse(any("bootstrap" in cmd or "install" in cmd for cmd in seen), (mode, seen))
 
+    def test_first_install_system_daemon_no_start_stages_in_state_without_boot_plist(self):
+        """[control:boot-first-no-start]"""
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".config/cliproxyapi-mini"
+            state = home / ".local/share/cliproxyapi-mini"
+            commands = home / ".local/bin"
+            user_agents = home / "Library/LaunchAgents"
+            system_daemons = home / "Library/LaunchDaemons"
+            for directory in (config / "static", state, commands, user_agents, system_daemons):
+                directory.mkdir(parents=True, exist_ok=True)
+            (config / "config.yaml").write_text("existing\n")
+            (config / "secrets.json").write_text(json.dumps({"api_key": "k", "management_key": "m"}))
+            (config / "static/management.html").write_text("panel")
+            (system_daemons / "sh.brew.tailscale.plist").write_text("tailscaled daemon")
+            executed = []
+
+            def fake_run(cmd, **kwargs):
+                executed.append(cmd)
+                if cmd[0] == "go":
+                    Path(cmd[cmd.index("-o") + 1]).write_bytes(b"proxy-bin")
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
+                    return subprocess.CompletedProcess(cmd, 0)
+                if len(cmd) >= 2 and cmd[-2] == "print":
+                    return subprocess.CompletedProcess(cmd, 113)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            def fake_check_output(cmd, **kwargs):
+                if cmd[0] == "/usr/bin/xcrun":
+                    return "/sdk\n"
+                if cmd[1] == "describe":
+                    return "v8.1.23\n"
+                return "deadbeef\n"
+
+            with patch.multiple(
+                INSTALLER,
+                USER_DIR=home,
+                CONFIG=config,
+                STATE=state,
+                COMMANDS=commands,
+                SYSTEM_LAUNCH_DIR=system_daemons,
+            ), patch.object(INSTALLER.subprocess, "run", side_effect=fake_run), \
+                    patch.object(INSTALLER.subprocess, "check_output", side_effect=fake_check_output), \
+                    patch.object(INSTALLER.os, "getuid", return_value=501), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["install.py", "--system-daemon", "--no-start"]), \
+                    patch.object(sys, "platform", "darwin"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                INSTALLER.main()
+
+            staged_plist = state / INSTALLER.STAGED_SYSTEM_PLIST_NAME
+            daemon_plist = system_daemons / (INSTALLER.LABEL + ".plist")
+            self.assertTrue(staged_plist.exists())
+            self.assertFalse(daemon_plist.exists())
+            self.assertFalse((user_agents / (INSTALLER.LABEL + ".plist")).exists())
+            self.assertFalse(any(cmd[:2] == ["sudo", "install"] or "launchctl" in cmd for cmd in executed), executed)
+
+            executed.clear()
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=fake_run), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["hubctl", "start"]):
+                HUBCTL.main()
+            self.assertTrue(daemon_plist.exists())
+            self.assertFalse(staged_plist.exists())
+            self.assertIn(["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)], executed)
+
     def test_inaccessible_launchd_directory_fails_closed_on_park_and_rollback(self):
         """[control:boot-strict-exists]"""
         with tempfile.TemporaryDirectory() as temporary:

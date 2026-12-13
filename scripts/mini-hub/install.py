@@ -750,12 +750,13 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
     with lock_ctx:
         existing_system = load_validated_daemon_plist(plist_path, resolved_state)
         existing_staged = load_validated_daemon_plist(staged_plist, resolved_state)
-        if not start and path_exists_strict(user_plist):
+        if not start:
+            has_user_plist = path_exists_strict(user_plist)
+            if existing_system is not None and not has_user_plist:
+                write_system_plist(plist_path, plist_text)
+                return plist_path
             private_write(staged_plist, plist_text, mode=0o600)
             return staged_plist
-        if not start:
-            write_system_plist(plist_path, plist_text)
-            return plist_path
         existed_before = existing_system is not None
         staged_existed_before = existing_staged is not None
         path_exists_strict(user_plist)
