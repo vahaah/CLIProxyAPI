@@ -14,7 +14,9 @@
         "boot-retry-cleanup",
         "boot-plist-errors",
         "boot-interrupted-handoff",
-        "boot-strict-exists"
+        "boot-strict-exists",
+        "boot-handoff-serialized",
+        "boot-park-rollback"
       ]
     }
   ],
