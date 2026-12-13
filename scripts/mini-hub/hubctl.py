@@ -34,6 +34,7 @@ STAGED_SYSTEM_PLIST_NAME = LABEL + ".system-daemon.plist"
 BACKUP_USER_PLIST_NAME = LABEL + ".user-agent.backup.plist"
 HANDOFF_LOCK_NAME = ".handoff.lock"
 TAILSCALED_DAEMON_LABELS = ("sh.brew.tailscale", "homebrew.mxcl.tailscale", "com.tailscale.tailscaled")
+TAILSCALED_SOCKET = "/var/run/tailscaled.socket"
 LAUNCHCTL_ABSENT_CODES = (113, 3)
 LAUNCHCTL_NO_GUI_DOMAIN_CODE = 112
 LOCAL_URL = "http://127.0.0.1:8317"
@@ -156,13 +157,21 @@ def load_mcp_servers():
 def tailscale_binary():
     for candidate in (
         "/opt/homebrew/bin/tailscale",
-        shutil.which("tailscale"),
         "/usr/local/bin/tailscale",
+        shutil.which("tailscale"),
         "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
     ):
         if candidate and Path(candidate).exists():
             return candidate
     raise SystemExit("Install Tailscale and sign in on the Mini first.")
+
+
+def tailscale_command(arguments, system_launch_dir=None):
+    command = [tailscale_binary()]
+    if has_tailscale_system_daemon(system_launch_dir):
+        command.append("--socket=" + TAILSCALED_SOCKET)
+    command.extend(arguments)
+    return command
 
 
 def path_exists_strict(path):
@@ -1518,11 +1527,10 @@ def main():
                 else:
                     subprocess.run(launchctl_command(["bootstrap", domain, str(plist_path)], domain), check=True)
     elif args.action == "serve":
-        cli = tailscale_binary()
-        state = json.loads(subprocess.check_output([cli, "status", "--json"]))
+        state = json.loads(subprocess.check_output(tailscale_command(["status", "--json"])))
         if state.get("BackendState") != "Running":
             raise SystemExit("Sign in to Tailscale on the Mini first.")
-        subprocess.run([cli, "serve", "--bg", "--https=8317", LOCAL_URL], check=True)
+        subprocess.run(tailscale_command(["serve", "--bg", "--https=8317", LOCAL_URL]), check=True)
         hostname = state["Self"]["DNSName"].rstrip(".")
         credentials["remote_url"] = "https://" + hostname + ":8317"
         write_private(CONFIG / "secrets.json", credentials)

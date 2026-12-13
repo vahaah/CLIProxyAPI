@@ -2373,14 +2373,71 @@ class MiniHubHelpersTest(unittest.TestCase):
                     HUBCTL.main()
             self.assertEqual(commands, [["launchctl", "kickstart", "-k", "gui/501/" + HUBCTL.LABEL]])
 
-            with patch.object(HUBCTL.shutil, "which", return_value="/usr/local/bin/tailscale"), \
+            with patch.object(HUBCTL.shutil, "which", return_value="/Applications/Tailscale.app/Contents/MacOS/Tailscale"), \
                     patch.object(
                         HUBCTL.Path,
                         "exists",
                         autospec=True,
-                        side_effect=lambda self: str(self) in ("/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"),
+                        side_effect=lambda self: str(self) in ("/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"),
                     ):
                 self.assertEqual(HUBCTL.tailscale_binary(), "/opt/homebrew/bin/tailscale")
+
+            with patch.object(HUBCTL.shutil, "which", return_value="/Applications/Tailscale.app/Contents/MacOS/Tailscale"), \
+                    patch.object(
+                        HUBCTL.Path,
+                        "exists",
+                        autospec=True,
+                        side_effect=lambda self: str(self) in ("/usr/local/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"),
+                    ):
+                self.assertEqual(HUBCTL.tailscale_binary(), "/usr/local/bin/tailscale")
+
+            ts_status = json.dumps({"BackendState": "Running", "Self": {"DNSName": "mini.tailnet.ts.net."}}).encode()
+            serve_status_cmds = []
+            serve_run_cmds = []
+
+            def fake_check_output(cmd, **kwargs):
+                serve_status_cmds.append(cmd)
+                return ts_status
+
+            def fake_serve_run(cmd, **kwargs):
+                serve_run_cmds.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            (system_daemons / "sh.brew.tailscale.plist").write_text("tailscaled daemon")
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL, "tailscale_binary", return_value="/opt/homebrew/bin/tailscale"), \
+                    patch.object(HUBCTL.subprocess, "check_output", side_effect=fake_check_output), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=fake_serve_run), \
+                    patch.object(sys, "argv", ["hubctl", "serve"]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                HUBCTL.main()
+            self.assertEqual(
+                serve_status_cmds,
+                [["/opt/homebrew/bin/tailscale", "--socket=/var/run/tailscaled.socket", "status", "--json"]],
+            )
+            self.assertEqual(
+                serve_run_cmds,
+                [["/opt/homebrew/bin/tailscale", "--socket=/var/run/tailscaled.socket", "serve", "--bg", "--https=8317", HUBCTL.LOCAL_URL]],
+            )
+
+            (system_daemons / "sh.brew.tailscale.plist").unlink()
+            serve_status_cmds.clear()
+            serve_run_cmds.clear()
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL, "tailscale_binary", return_value="/Applications/Tailscale.app/Contents/MacOS/Tailscale"), \
+                    patch.object(HUBCTL.subprocess, "check_output", side_effect=fake_check_output), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=fake_serve_run), \
+                    patch.object(sys, "argv", ["hubctl", "serve"]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                HUBCTL.main()
+            self.assertEqual(
+                serve_status_cmds,
+                [["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "status", "--json"]],
+            )
+            self.assertEqual(
+                serve_run_cmds,
+                [["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "serve", "--bg", "--https=8317", HUBCTL.LOCAL_URL]],
+            )
 
 
 if __name__ == "__main__":
