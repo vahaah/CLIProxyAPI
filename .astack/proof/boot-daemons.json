@@ -3,7 +3,7 @@
   "change": "Run proxy, usage collector, and Tailscale as pre-login system LaunchDaemons",
   "base": "d77631fe102031571a5a34a501718943e95a8150",
   "scope": [
-    {"path": "**", "obligation": "BOOT-1", "modelRefs": ["PrepareSystemDaemon", "HandoffStopGui", "HandoffParkGuiFail", "HandoffParkGui", "HandoffWriteSystem", "HandoffBootstrapRegisteredFail", "HandoffRollbackRemoveFail", "HandoffRollbackRemoveSystem", "HandoffRestoreGui", "HandoffStartSuccess", "RetryStartCleanup", "InstallUpdate"]}
+    {"path": "**", "obligation": "BOOT-1", "modelRefs": ["PrepareSystemDaemon", "HandoffStopGui", "HandoffParkGuiFail", "HandoffParkGui", "HandoffWriteSystem", "HandoffBootstrapRegisteredFail", "HandoffRollbackRemoveFail", "HandoffRollbackRemoveSystem", "HandoffRestoreGui", "HandoffStartSuccess", "RetryStartCleanup", "PlainUpdateBlocked", "InstallUpdate"]}
   ],
   "domain": {
     "context": "Boot daemon lifecycle",
@@ -80,6 +80,7 @@
       {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "restore_user_plist"}, "modelAction": "HandoffRestoreGui"},
       {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "install_system_daemon"}, "modelAction": "HandoffStartSuccess"},
       {"concrete": {"path": "scripts/mini-hub/hubctl.py", "symbol": "cleanup_legacy_tailscale_agent"}, "modelAction": "RetryStartCleanup"},
+      {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "main"}, "modelAction": "PlainUpdateBlocked"},
       {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "main"}, "modelAction": "InstallUpdate"}
     ],
     "omitted": [
@@ -151,6 +152,14 @@
       "original": "proxy_files' = proxy_files",
       "replacement": "proxy_files' = (proxy_files \\ {\"backup\"}) \\cup {\"gui\"}",
       "defect": "Restoring the GUI plist after a post-copy write failure or failed rollback removal leaves both GUI and system plists on disk.",
+      "expect": {"kind": "invariant", "name": "SingleDomainActive"}
+    },
+    {
+      "file": "formal/BootDaemons.tla",
+      "action": "PlainUpdateBlocked",
+      "original": "proxy_files' = proxy_files",
+      "replacement": "proxy_files' = proxy_files \\cup {\"gui\"}",
+      "defect": "A plain install.py update bypasses handoff_lock or ignores an invalid system plist during handoff, writing the GUI plist while system handoff completes.",
       "expect": {"kind": "invariant", "name": "SingleDomainActive"}
     },
     {

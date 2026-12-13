@@ -113,6 +113,12 @@ RetryStartCleanup == /\ proxy_files = {"system"}
                      /\ ts_agent_file' = FALSE
                      /\ UNCHANGED <<proxy_files, proxy_loaded, collector_domain, ts_daemon, disk_unlocked, logged_in>>
 
+PlainUpdateBlocked == /\ ("staged" \in proxy_files \/ "system" \in proxy_files)
+                      /\ disk_unlocked = TRUE
+                      /\ proxy_files' = proxy_files
+                      /\ proxy_loaded' = proxy_loaded
+                      /\ UNCHANGED <<collector_domain, ts_daemon, ts_agent_file, disk_unlocked, logged_in>>
+
 InstallUpdate == /\ proxy_files = {"system"}
                  /\ disk_unlocked = TRUE
                  /\ proxy_files' = {"system"}
@@ -152,6 +158,7 @@ Next == \/ InstallTailscaleDaemon
         \/ HandoffTsCleanupFail
         \/ HandoffStartSuccess
         \/ RetryStartCleanup
+        \/ PlainUpdateBlocked
         \/ InstallUpdate
         \/ PowerCut
         \/ UnlockDisk

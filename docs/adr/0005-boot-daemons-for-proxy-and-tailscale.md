@@ -19,16 +19,16 @@ Replace `/Applications/Tailscale.app` and its login agent with Homebrew `tailsca
 Configure `tailscaled` with `--operator=vahaah`, `--advertise-exit-node`, and `tailscale serve` for loopback ports `8317` and `8318`.
 Keep `FileVault` enabled and set `pmset -a autorestart 1` and `pmset -a sleep 0`.
 
-Stage `--system-daemon --no-start` plists inside `STATE` rather than `/Library/LaunchDaemons/` while a user agent plist remains.
-Serialize handoffs with an exclusive lock in `STATE/.handoff.lock`, and validate existing system and staged plists before any handoff step.
-During handoff, stop the GUI agent and park its plist atomically in `STATE` inside the rollback boundary before writing `/Library/LaunchDaemons/`.
+Stage `--system-daemon --no-start` and direct `--system-daemon` plists inside `STATE` before moving the user agent plist.
+Hold an exclusive lock in `STATE/.handoff.lock` across domain detection and both system and GUI lifecycle paths.
+Validate existing system and staged plists for `Label` and `WorkingDirectory` before any handoff step, and handle valid binary plists as raw bytes.
 Check launchd plist paths with `os.lstat` so only `FileNotFoundError` counts as absent.
 Fail closed on plist read and `launchctl print` errors, and probe `system/` absence before rollback removes the system plist or reloads GUI.
 
 ### Formal claim
 
 The finite model tracks installed plist files (`proxy_files`, `ts_agent_file`) separately from loaded jobs (`proxy_loaded`).
-It splits handoff into `HandoffStopGui`, `HandoffParkGuiFail`, `HandoffParkGui`, `HandoffWriteSystem`, `HandoffBootstrapRegisteredFail`, `HandoffRollbackRemoveFail`, `HandoffRollbackRemoveSystem`, `HandoffRestoreGui`, `HandoffTsCleanupFail`, and `HandoffStartSuccess`.
+It splits handoff into `HandoffStopGui`, `HandoffParkGuiFail`, `HandoffParkGui`, `HandoffWriteSystem`, `HandoffBootstrapRegisteredFail`, `HandoffRollbackRemoveFail`, `HandoffRollbackRemoveSystem`, `HandoffRestoreGui`, `HandoffTsCleanupFail`, `HandoffStartSuccess`, and `PlainUpdateBlocked`.
 `SingleDomainActive` guarantees that `"gui"` and `"system"` never coexist in `proxy_files` or `proxy_loaded`.
 `LoadedHasPlist` guarantees that a loaded proxy job always keeps its auto-load plist on disk for the next boot.
 `BootReadyBeforeLogin` makes sure that a migrated host loads `proxy_loaded = {"system"}` immediately after `FileVault` unlocks, before GUI login.
@@ -44,13 +44,14 @@ This contract declares two artifact arrows and no composite, functor, or monad.
 
 ### Implementation correspondence
 
-`scripts/mini-hub/install.py:install_system_daemon` acquires `STATE/.handoff.lock`, validates existing plists, stages `--no-start` in `STATE`, parks the GUI plist atomically, and writes `/Library/LaunchDaemons/com.vahaah.cliproxyapi-mini.plist`.
+`scripts/mini-hub/install.py:install_system_daemon` validates existing plists, stages the system plist in `STATE`, parks the GUI plist atomically, and writes `/Library/LaunchDaemons/com.vahaah.cliproxyapi-mini.plist` as raw bytes.
+`scripts/mini-hub/install.py:main` holds `STATE/.handoff.lock` across domain detection and both system and GUI paths, and rejects absent or mismatched `Label` or `WorkingDirectory` fields.
 It inspects launchd plist paths with `os.lstat`, and treats only `FileNotFoundError`, codes `113` and `3` from `launchctl print`, and `gui/` code `112` as absent.
 In `rollback_system_handoff`, it probes `system/` absence before removal, restores the parked GUI plist, and reloads a stopped user agent.
 `scripts/mini-hub/install.py:install_tailscale_login` recognizes `sh.brew.tailscale`, `homebrew.mxcl.tailscale`, and `com.tailscale.tailscaled`, and removes the legacy `Tailscale.app` login agent when `start` is true.
 
-`scripts/mini-hub/hubctl.py:service_target` uses `os.lstat`, propagates plist read and parse errors, and keeps `stop` and `restart` on `gui/<uid>` while a user agent plist exists.
-`hubctl start` acquires `STATE/.handoff.lock`, resolves the target daemon path before staged installation, runs the same rollback-guarded handoff, and retries Tailscale cleanup without duplicate `bootstrap`.
+`scripts/mini-hub/hubctl.py:service_target` uses `os.lstat`, propagates plist read, parse, and field errors, and keeps `stop` and `restart` on `gui/<uid>` while a user agent plist exists.
+`hubctl start` acquires `STATE/.handoff.lock`, copies validated staged plists as raw bytes, runs the same rollback-guarded handoff, and retries Tailscale cleanup without duplicate `bootstrap`.
 `tailscale_binary` selects `/opt/homebrew/bin/tailscale` before `PATH` shims.
 `formal/check_usage_tracking.py:check_usage_tracking` uses `os.lstat` to validate `/Library/LaunchDaemons/com.vahaah.cliproxyapi-mini.usage-keeper.plist` when installed and rejects a duplicate user agent.
 
@@ -66,7 +67,7 @@ A plain `install.py` update detects the system daemon, preserves private state, 
 `hubctl start`, `stop`, and `restart` target the active `LaunchDomain`, finish pending Tailscale cleanup on retry, and resolve `/opt/homebrew/bin/tailscale` first.
 
 Run `python3 scripts/mini-hub/test_mini_hub.py`, `python3 formal/check_upstream_sync.py`, `python3 formal/test_usage_tracking.py`, and `python3 formal/check_usage_tracking.py --tailscale`.
-Negative controls mutate `PrepareSystemDaemon`, `HandoffBootoutFail`, `HandoffParkGui`, `HandoffParkGuiFail`, `HandoffBootstrapRegisteredFail`, `HandoffRollbackRemoveFail`, and `InstallUpdate`, and each must violate `SingleDomainActive` or `LoadedHasPlist`.
+Negative controls mutate `PrepareSystemDaemon`, `HandoffBootoutFail`, `HandoffParkGui`, `HandoffParkGuiFail`, `HandoffBootstrapRegisteredFail`, `HandoffRollbackRemoveFail`, `PlainUpdateBlocked`, and `InstallUpdate`, and each must violate `SingleDomainActive` or `LoadedHasPlist`.
 
 [Model](../../formal/BootDaemons.tla), [configuration](../../formal/BootDaemons.cfg), and
 [control matrix](../../formal/boot-daemons-matrix.json) define the executable contract.

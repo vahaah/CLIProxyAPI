@@ -16,7 +16,8 @@
         "boot-interrupted-handoff",
         "boot-strict-exists",
         "boot-handoff-serialized",
-        "boot-park-rollback"
+        "boot-park-rollback",
+        "boot-binary-plist"
       ]
     }
   ],
