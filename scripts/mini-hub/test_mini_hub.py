@@ -952,6 +952,67 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertFalse(user_plist.exists())
             self.assertTrue((state / HUBCTL.BACKUP_USER_PLIST_NAME).exists())
 
+    def test_system_daemon_install_and_cleanup_allow_missing_gui_domain_over_ssh(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".config/cliproxyapi-mini"
+            state = home / ".local/share/cliproxyapi-mini"
+            user_agents = home / "Library/LaunchAgents"
+            system_daemons = home / "Library/LaunchDaemons"
+            logs = state / "logs"
+            for directory in (config, state, logs, user_agents, system_daemons):
+                directory.mkdir(parents=True)
+            (config / "secrets.json").write_text(json.dumps({"api_key": "a", "management_key": "m"}))
+            (system_daemons / "sh.brew.tailscale.plist").write_text("tailscaled daemon")
+            ts_agent = user_agents / (INSTALLER.LABEL + ".tailscale.plist")
+            ts_agent.write_text("legacy tailscale agent")
+            service = INSTALLER.build_service_plist(
+                state / "bin/cli-proxy-api",
+                config / "config.yaml",
+                logs,
+                state_dir=state,
+                system_daemon=True,
+                home_dir=home,
+            )
+
+            def missing_gui_domain(cmd, **kwargs):
+                if cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
+                    return subprocess.CompletedProcess(cmd, 0)
+                if len(cmd) >= 2 and cmd[-2] == "print" and cmd[-1].startswith("gui/"):
+                    return subprocess.CompletedProcess(cmd, 112)
+                if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 113)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(INSTALLER.subprocess, "run", side_effect=missing_gui_domain), \
+                    patch.object(INSTALLER.os, "getuid", return_value=501), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501):
+                self.assertFalse(INSTALLER.install_tailscale_login(user_agents, logs, start=True, system_launch_dir=system_daemons))
+                daemon_plist = INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+            self.assertFalse(ts_agent.exists())
+            self.assertTrue(daemon_plist.exists())
+
+            ts_agent.write_text("legacy tailscale agent")
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=missing_gui_domain), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["hubctl", "start"]):
+                HUBCTL.main()
+            self.assertFalse(ts_agent.exists())
+
+            def fail_system_112(cmd, **kwargs):
+                return subprocess.CompletedProcess(cmd, 112)
+
+            with patch.object(INSTALLER.subprocess, "run", side_effect=fail_system_112):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    INSTALLER.is_service_loaded("system/" + INSTALLER.LABEL)
+            with patch.object(HUBCTL.subprocess, "run", side_effect=fail_system_112):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    HUBCTL.is_service_loaded("system/" + HUBCTL.LABEL, "system")
+
     def test_hubctl_start_retry_finishes_pending_tailscale_cleanup_without_double_bootstrap(self):
         """[control:boot-retry-cleanup]"""
         with tempfile.TemporaryDirectory() as temporary:

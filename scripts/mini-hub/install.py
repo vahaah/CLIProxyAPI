@@ -34,6 +34,7 @@ STAGED_SYSTEM_PLIST_NAME = LABEL + ".system-daemon.plist"
 BACKUP_USER_PLIST_NAME = LABEL + ".user-agent.backup.plist"
 TAILSCALED_DAEMON_LABELS = ("sh.brew.tailscale", "homebrew.mxcl.tailscale", "com.tailscale.tailscaled")
 LAUNCHCTL_ABSENT_CODES = (113, 3)
+LAUNCHCTL_NO_GUI_DOMAIN_CODE = 112
 PANEL_URL = "https://github.com/router-for-me/Cli-Proxy-API-Management-Center/releases/download/v1.29.6/management.html"
 PANEL_SHA256 = "d3fdd62f5d33c3fd78fd0d40d14661671789381e67be424bb6280f6b1cc9521f"
 CLIENT_COMMANDS = (
@@ -558,6 +559,8 @@ def is_service_loaded(target, prefix=("launchctl",)):
     if result.returncode == 0:
         return True
     if result.returncode in LAUNCHCTL_ABSENT_CODES:
+        return False
+    if result.returncode == LAUNCHCTL_NO_GUI_DOMAIN_CODE and target.startswith("gui/"):
         return False
     raise subprocess.CalledProcessError(result.returncode, command)
 

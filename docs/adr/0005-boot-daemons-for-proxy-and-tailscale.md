@@ -44,8 +44,8 @@ This contract declares two artifact arrows and no composite, functor, or monad.
 ### Implementation correspondence
 
 `scripts/mini-hub/install.py:install_system_daemon` stages a `--no-start` plist in `STATE`, parks the GUI plist in `STATE`, and then writes `/Library/LaunchDaemons/com.vahaah.cliproxyapi-mini.plist`.
-It inspects launchd plist paths with `os.lstat`, and treats only `FileNotFoundError` and exit codes `113` and `3` from `launchctl print` as absent.
-It restores the parked GUI plist only after rollback makes sure that the new system plist is absent.
+It inspects launchd plist paths with `os.lstat`, and treats only `FileNotFoundError`, codes `113` and `3` from `launchctl print`, and `gui/` code `112` as absent.
+After rollback makes sure that the new system plist is absent, it restores the parked GUI plist and reloads a previously stopped user agent.
 `scripts/mini-hub/install.py:install_tailscale_login` recognizes `sh.brew.tailscale`, `homebrew.mxcl.tailscale`, and `com.tailscale.tailscaled`, and removes the legacy `Tailscale.app` login agent when `start` is true.
 
 `scripts/mini-hub/hubctl.py:service_target` uses `os.lstat`, propagates plist read and parse errors, and keeps `stop` and `restart` on `gui/<uid>` while a user agent plist exists.

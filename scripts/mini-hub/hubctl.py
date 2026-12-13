@@ -31,6 +31,7 @@ STAGED_SYSTEM_PLIST_NAME = LABEL + ".system-daemon.plist"
 BACKUP_USER_PLIST_NAME = LABEL + ".user-agent.backup.plist"
 TAILSCALED_DAEMON_LABELS = ("sh.brew.tailscale", "homebrew.mxcl.tailscale", "com.tailscale.tailscaled")
 LAUNCHCTL_ABSENT_CODES = (113, 3)
+LAUNCHCTL_NO_GUI_DOMAIN_CODE = 112
 LOCAL_URL = "http://127.0.0.1:8317"
 
 LOGIN_PROVIDERS = {
@@ -274,6 +275,8 @@ def is_service_loaded(target, domain):
     if result.returncode == 0:
         return True
     if result.returncode in LAUNCHCTL_ABSENT_CODES:
+        return False
+    if result.returncode == LAUNCHCTL_NO_GUI_DOMAIN_CODE and domain.startswith("gui/") and target.startswith("gui/"):
         return False
     raise subprocess.CalledProcessError(result.returncode, command)
 
