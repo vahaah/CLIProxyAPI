@@ -919,9 +919,12 @@ class MiniHubHelpersTest(unittest.TestCase):
                     patch.object(INSTALLER.os, "getuid", return_value=501), \
                     patch.object(INSTALLER.os, "geteuid", return_value=501):
                 with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
-                    INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True)
+                    INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
                 self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
+            self.assertFalse(user_plist.exists())
+            self.assertTrue((state / INSTALLER.BACKUP_USER_PLIST_NAME).exists())
             (system_daemons / (INSTALLER.LABEL + ".plist")).unlink()
+            INSTALLER.restore_user_plist(user_plist, state / INSTALLER.BACKUP_USER_PLIST_NAME)
 
             with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
                     patch.object(HUBCTL.subprocess, "run", side_effect=fail_bootstrap_and_rollback), \
@@ -931,6 +934,8 @@ class MiniHubHelpersTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
                     HUBCTL.main()
                 self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
+            self.assertFalse(user_plist.exists())
+            self.assertTrue((state / HUBCTL.BACKUP_USER_PLIST_NAME).exists())
 
     def test_hubctl_start_retry_finishes_pending_tailscale_cleanup_without_double_bootstrap(self):
         """[control:boot-retry-cleanup]"""
@@ -1048,6 +1053,63 @@ class MiniHubHelpersTest(unittest.TestCase):
             finally:
                 daemon_plist.chmod(0o644)
 
+    def test_interrupted_handoff_before_enable_never_leaves_both_autoload_plists(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".config/cliproxyapi-mini"
+            state = home / ".local/share/cliproxyapi-mini"
+            user_agents = home / "Library/LaunchAgents"
+            system_daemons = home / "Library/LaunchDaemons"
+            for directory in (config, state, user_agents, system_daemons):
+                directory.mkdir(parents=True)
+            (config / "secrets.json").write_text(json.dumps({"api_key": "a", "management_key": "m"}))
+            service = INSTALLER.build_service_plist(
+                state / "bin/cli-proxy-api",
+                config / "config.yaml",
+                state / "logs",
+                state_dir=state,
+                system_daemon=True,
+                home_dir=home,
+            )
+
+            def interrupt_on_enable(cmd, **kwargs):
+                if cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
+                    return subprocess.CompletedProcess(cmd, 0)
+                if "enable" in cmd:
+                    raise KeyboardInterrupt("simulated power cut before enable")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            user_plist = user_agents / (INSTALLER.LABEL + ".plist")
+            daemon_plist = system_daemons / (INSTALLER.LABEL + ".plist")
+            user_plist.write_text("active user proxy agent")
+            with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(INSTALLER.subprocess, "run", side_effect=interrupt_on_enable), \
+                    patch.object(INSTALLER.os, "getuid", return_value=501), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501):
+                with self.assertRaises(KeyboardInterrupt):
+                    INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+            self.assertTrue(daemon_plist.exists())
+            self.assertFalse(user_plist.exists())
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons):
+                self.assertEqual(HUBCTL.service_target(), ("system", daemon_plist))
+
+            daemon_plist.unlink()
+            user_plist.write_text("active user proxy agent")
+            staged_plist = state / HUBCTL.STAGED_SYSTEM_PLIST_NAME
+            staged_plist.write_text(plistlib.dumps(service).decode())
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=interrupt_on_enable), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["hubctl", "start"]):
+                with self.assertRaises(KeyboardInterrupt):
+                    HUBCTL.main()
+            self.assertTrue(daemon_plist.exists())
+            self.assertFalse(user_plist.exists())
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons):
+                self.assertEqual(HUBCTL.service_target(), ("system", daemon_plist))
+
     def test_subsequent_install_detects_system_daemon_without_recreating_user_agent(self):
         """[control:boot-system-daemon-autodetect]"""
         with tempfile.TemporaryDirectory() as temporary:
@@ -1143,6 +1205,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                 ["sudo", "launchctl", "kickstart", "-k", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "bootout", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "print", "system/" + HUBCTL.LABEL],
+                ["sudo", "launchctl", "enable", "system/" + HUBCTL.LABEL],
                 ["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)],
             ])
 

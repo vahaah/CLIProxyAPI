@@ -31,6 +31,7 @@ COMMANDS = USER_DIR / ".local/bin"
 SYSTEM_LAUNCH_DIR = Path("/Library/LaunchDaemons")
 LABEL = "com.vahaah.cliproxyapi-mini"
 STAGED_SYSTEM_PLIST_NAME = LABEL + ".system-daemon.plist"
+BACKUP_USER_PLIST_NAME = LABEL + ".user-agent.backup.plist"
 TAILSCALED_DAEMON_LABELS = ("sh.brew.tailscale", "homebrew.mxcl.tailscale", "com.tailscale.tailscaled")
 LAUNCHCTL_ABSENT_CODES = (113, 3)
 PANEL_URL = "https://github.com/router-for-me/Cli-Proxy-API-Management-Center/releases/download/v1.29.6/management.html"
@@ -576,12 +577,33 @@ def remove_system_plist(plist_path):
         subprocess.run(["sudo", "rm", "-f", str(plist_path)], check=True)
 
 
+def park_user_plist(user_plist, backup_plist):
+    user_plist = Path(user_plist)
+    backup_plist = Path(backup_plist)
+    if not user_plist.exists():
+        return False
+    backup_plist.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    shutil.move(str(user_plist), str(backup_plist))
+    backup_plist.chmod(0o600)
+    return True
+
+
+def restore_user_plist(user_plist, backup_plist):
+    user_plist = Path(user_plist)
+    backup_plist = Path(backup_plist)
+    if backup_plist.exists() and not user_plist.exists():
+        user_plist.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(backup_plist), str(user_plist))
+        user_plist.chmod(0o600)
+
+
 def install_system_daemon(service, user_launch_dir, system_launch_dir=None, start=True, state_dir=None):
     target_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
     resolved_state = STATE if state_dir is None else Path(state_dir)
     plist_path = target_dir / (LABEL + ".plist")
     user_plist = Path(user_launch_dir) / (LABEL + ".plist")
     staged_plist = resolved_state / STAGED_SYSTEM_PLIST_NAME
+    backup_plist = resolved_state / BACKUP_USER_PLIST_NAME
     plist_text = plistlib.dumps(service).decode()
     if not start and user_plist.exists():
         private_write(staged_plist, plist_text, mode=0o600)
@@ -591,7 +613,13 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
         return plist_path
     existed_before = plist_path.exists()
     stop_user_agent(LABEL)
-    write_system_plist(plist_path, plist_text)
+    parked = park_user_plist(user_plist, backup_plist)
+    try:
+        write_system_plist(plist_path, plist_text)
+    except (OSError, subprocess.CalledProcessError):
+        if parked and not existed_before and not plist_path.exists():
+            restore_user_plist(user_plist, backup_plist)
+        raise
     prefix = launchctl_prefix("system")
     try:
         subprocess.run([*prefix, "enable", "system/" + LABEL], check=True)
@@ -607,9 +635,11 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
                 raise RuntimeError(
                     f"Incomplete rollback: failed to remove {plist_path} ({rollback_error}) after launchd error ({start_error})"
                 ) from start_error
+            if parked:
+                restore_user_plist(user_plist, backup_plist)
         raise
-    if user_plist.exists():
-        user_plist.unlink()
+    if backup_plist.exists():
+        backup_plist.unlink()
     if staged_plist.exists():
         staged_plist.unlink()
     return plist_path

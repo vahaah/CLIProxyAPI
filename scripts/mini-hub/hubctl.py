@@ -27,6 +27,7 @@ STATE = USER_DIR / ".local/share/cliproxyapi-mini"
 SYSTEM_LAUNCH_DIR = Path("/Library/LaunchDaemons")
 LABEL = "com.vahaah.cliproxyapi-mini"
 STAGED_SYSTEM_PLIST_NAME = LABEL + ".system-daemon.plist"
+BACKUP_USER_PLIST_NAME = LABEL + ".user-agent.backup.plist"
 TAILSCALED_DAEMON_LABELS = ("sh.brew.tailscale", "homebrew.mxcl.tailscale", "com.tailscale.tailscaled")
 LAUNCHCTL_ABSENT_CODES = (113, 3)
 LOCAL_URL = "http://127.0.0.1:8317"
@@ -219,6 +220,26 @@ def remove_system_plist(plist_path):
         plist_path.unlink()
     else:
         subprocess.run(["sudo", "rm", "-f", str(plist_path)], check=True)
+
+
+def park_user_plist(user_plist, backup_plist):
+    user_plist = Path(user_plist)
+    backup_plist = Path(backup_plist)
+    if not user_plist.exists():
+        return False
+    backup_plist.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    shutil.move(str(user_plist), str(backup_plist))
+    backup_plist.chmod(0o600)
+    return True
+
+
+def restore_user_plist(user_plist, backup_plist):
+    user_plist = Path(user_plist)
+    backup_plist = Path(backup_plist)
+    if backup_plist.exists() and not user_plist.exists():
+        user_plist.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(backup_plist), str(user_plist))
+        user_plist.chmod(0o600)
 
 
 def service_target(label=LABEL, state_dir=None, system_launch_dir=None, user_launch_dir=None, uid=None):
@@ -1287,11 +1308,18 @@ def main():
         else:
             staged_daemon = staged_system_daemon_plist()
             prepared_daemon = matching_system_daemon_plist()
+            backup_plist = STATE / BACKUP_USER_PLIST_NAME
             if domain != "system" and (staged_daemon is not None or prepared_daemon is not None):
                 stop_user_agent(LABEL, domain=domain)
                 existed_before = prepared_daemon is not None
-                if staged_daemon is not None:
-                    prepared_daemon = install_staged_system_plist(staged_daemon)
+                parked = park_user_plist(plist_path, backup_plist)
+                try:
+                    if staged_daemon is not None:
+                        prepared_daemon = install_staged_system_plist(staged_daemon)
+                except (OSError, subprocess.CalledProcessError):
+                    if parked and not existed_before and (prepared_daemon is None or not prepared_daemon.exists()):
+                        restore_user_plist(plist_path, backup_plist)
+                    raise
                 try:
                     subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
                     if is_service_loaded("system/" + LABEL, "system"):
@@ -1306,15 +1334,22 @@ def main():
                             raise RuntimeError(
                                 f"Incomplete rollback: failed to remove {prepared_daemon} ({rollback_error}) after launchd error ({start_error})"
                             ) from start_error
+                        if parked:
+                            restore_user_plist(plist_path, backup_plist)
                     raise
-                if plist_path.exists():
-                    plist_path.unlink()
+                if backup_plist.exists():
+                    backup_plist.unlink()
                 if staged_daemon is not None and staged_daemon.exists():
                     staged_daemon.unlink()
                 cleanup_legacy_tailscale_agent(user_launch_dir=plist_path.parent, domain=domain)
             elif domain == "system":
                 if not is_service_loaded("system/" + LABEL, "system"):
+                    subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
                     subprocess.run(launchctl_command(["bootstrap", "system", str(plist_path)], "system"), check=True)
+                if backup_plist.exists():
+                    backup_plist.unlink()
+                if staged_daemon is not None and staged_daemon.exists():
+                    staged_daemon.unlink()
                 cleanup_legacy_tailscale_agent()
             else:
                 subprocess.run(launchctl_command(["bootstrap", domain, str(plist_path)], domain), check=True)
