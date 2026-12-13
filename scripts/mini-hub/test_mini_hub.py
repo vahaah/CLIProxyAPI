@@ -639,7 +639,7 @@ class MiniHubHelpersTest(unittest.TestCase):
 
             with patch.object(INSTALLER.subprocess, "run", side_effect=fake_run), \
                     patch.object(INSTALLER.os, "geteuid", return_value=501):
-                installed_path = INSTALLER.install_system_daemon(parsed, user_agents, system_launch_dir=system_daemons, start=False)
+                installed_path = INSTALLER.install_system_daemon(parsed, user_agents, system_launch_dir=system_daemons, start=False, state_dir=state)
             self.assertEqual(installed_path, daemon_plist)
 
     def test_system_daemon_no_start_preserves_running_user_agents(self):
@@ -1501,6 +1501,9 @@ class MiniHubHelpersTest(unittest.TestCase):
             for payload, expected_error, chmod_zero in (
                 ('<?xml version="1.0"?><plist><broken', xml.parsers.expat.ExpatError, False),
                 ("not valid xml", plistlib.InvalidFileException, False),
+                (plistlib.dumps({"Label": INSTALLER.LABEL}).decode(), ValueError, False),
+                (plistlib.dumps({"Label": INSTALLER.LABEL, "WorkingDirectory": "/other/state"}).decode(), ValueError, False),
+                (plistlib.dumps({"Label": "com.example.other", "WorkingDirectory": str(state)}).decode(), ValueError, False),
                 (plistlib.dumps({"Label": INSTALLER.LABEL, "WorkingDirectory": str(state)}).decode(), PermissionError, True),
             ):
                 user_plist.write_text("active user proxy agent")
@@ -1512,25 +1515,35 @@ class MiniHubHelpersTest(unittest.TestCase):
                 if chmod_zero:
                     daemon_plist.chmod(0o000)
                 try:
-                    with patch.multiple(
-                        INSTALLER,
-                        USER_DIR=home,
-                        CONFIG=config,
-                        STATE=state,
-                        COMMANDS=commands,
-                        SYSTEM_LAUNCH_DIR=system_daemons,
-                    ), patch.object(INSTALLER.subprocess, "run", side_effect=build_only_run), \
-                            patch.object(INSTALLER.subprocess, "check_output", side_effect=fake_check_output), \
-                            patch.object(INSTALLER.os, "getuid", return_value=501), \
-                            patch.object(INSTALLER.os, "geteuid", return_value=501), \
-                            patch.object(sys, "argv", ["install.py", "--system-daemon"]), \
-                            patch.object(sys, "platform", "darwin"), \
-                            contextlib.redirect_stdout(io.StringIO()):
+                    for argv in (["install.py"], ["install.py", "--system-daemon"]):
+                        executed.clear()
+                        with patch.multiple(
+                            INSTALLER,
+                            USER_DIR=home,
+                            CONFIG=config,
+                            STATE=state,
+                            COMMANDS=commands,
+                            SYSTEM_LAUNCH_DIR=system_daemons,
+                        ), patch.object(INSTALLER.subprocess, "run", side_effect=build_only_run), \
+                                patch.object(INSTALLER.subprocess, "check_output", side_effect=fake_check_output), \
+                                patch.object(INSTALLER.os, "getuid", return_value=501), \
+                                patch.object(INSTALLER.os, "geteuid", return_value=501), \
+                                patch.object(sys, "argv", argv), \
+                                patch.object(sys, "platform", "darwin"), \
+                                contextlib.redirect_stdout(io.StringIO()):
+                            with self.assertRaises(expected_error):
+                                INSTALLER.main()
+                        self.assertTrue(user_plist.exists())
+                        self.assertFalse(backup_plist.exists())
+                        self.assertFalse(
+                            any("bootout" in cmd or "bootstrap" in cmd or "kickstart" in cmd or "install" in cmd for cmd in executed),
+                            executed,
+                        )
+                    user_plist.unlink()
+                    with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons):
                         with self.assertRaises(expected_error):
-                            INSTALLER.main()
-                    self.assertTrue(user_plist.exists())
-                    self.assertFalse(backup_plist.exists())
-                    self.assertFalse(any("bootout" in cmd or "install" in cmd for cmd in executed), executed)
+                            HUBCTL.service_target()
+                    user_plist.write_text("active user proxy agent")
                 finally:
                     daemon_plist.chmod(0o644)
                 self.assertEqual(daemon_plist.read_text(), payload)

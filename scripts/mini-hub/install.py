@@ -489,11 +489,21 @@ def load_plist_dict(path):
     return data
 
 
-def is_system_daemon_for_state(plist_path, state_dir):
+def load_validated_daemon_plist(plist_path, state_dir, label=LABEL):
     data = load_plist_dict(plist_path)
     if data is None:
-        return False
-    return data.get("WorkingDirectory") == str(state_dir)
+        return None
+    if data.get("Label") != label:
+        raise ValueError(f"Conflicting plist label in {plist_path}: expected {label!r}, got {data.get('Label')!r}")
+    if data.get("WorkingDirectory") != str(state_dir):
+        raise ValueError(
+            f"Conflicting or missing WorkingDirectory in {plist_path}: expected {str(state_dir)!r}, got {data.get('WorkingDirectory')!r}"
+        )
+    return data
+
+
+def is_system_daemon_for_state(plist_path, state_dir):
+    return load_validated_daemon_plist(plist_path, state_dir) is not None
 
 
 def has_tailscale_system_daemon(system_launch_dir=None):
@@ -734,7 +744,7 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
     plist_text = plistlib.dumps(service).decode()
     lock_ctx = contextlib.nullcontext() if _locked else handoff_lock(resolved_state)
     with lock_ctx:
-        existing_system = load_plist_dict(plist_path)
+        existing_system = load_validated_daemon_plist(plist_path, resolved_state)
         if not start and path_exists_strict(user_plist):
             private_write(staged_plist, plist_text, mode=0o600)
             return staged_plist

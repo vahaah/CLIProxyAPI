@@ -181,23 +181,32 @@ def load_plist_dict(path):
     return data
 
 
+def load_validated_daemon_plist(path, state_dir, label=LABEL):
+    data = load_plist_dict(path)
+    if data is None:
+        return None
+    if data.get("Label") != label:
+        raise ValueError(f"Conflicting plist label in {path}: expected {label!r}, got {data.get('Label')!r}")
+    if data.get("WorkingDirectory") != str(state_dir):
+        raise ValueError(
+            f"Conflicting or missing WorkingDirectory in {path}: expected {str(state_dir)!r}, got {data.get('WorkingDirectory')!r}"
+        )
+    return data
+
+
 def matching_system_daemon_plist(label=LABEL, state_dir=None, system_launch_dir=None):
     resolved_state = STATE if state_dir is None else Path(state_dir)
     sys_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
     sys_plist = sys_dir / (label + ".plist")
-    data = load_plist_dict(sys_plist)
-    if data is not None and data.get("WorkingDirectory") == str(resolved_state):
-        return sys_plist
-    return None
+    data = load_validated_daemon_plist(sys_plist, resolved_state, label=label)
+    return sys_plist if data is not None else None
 
 
 def staged_system_daemon_plist(state_dir=None):
     resolved_state = STATE if state_dir is None else Path(state_dir)
     staged = resolved_state / STAGED_SYSTEM_PLIST_NAME
-    data = load_plist_dict(staged)
-    if data is not None and data.get("WorkingDirectory") == str(resolved_state):
-        return staged
-    return None
+    data = load_validated_daemon_plist(staged, resolved_state, label=LABEL)
+    return staged if data is not None else None
 
 
 def install_staged_system_plist(staged_plist, system_launch_dir=None, label=LABEL):
