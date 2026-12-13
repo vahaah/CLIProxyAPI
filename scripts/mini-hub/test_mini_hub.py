@@ -1003,6 +1003,7 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertFalse(any("bootstrap" in cmd for cmd in retry_commands), retry_commands)
 
     def test_unreadable_or_corrupt_system_plist_fails_closed_instead_of_falling_back_to_gui(self):
+        """[control:boot-plist-errors]"""
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
             config = home / ".config/cliproxyapi-mini"
@@ -1054,6 +1055,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                 daemon_plist.chmod(0o644)
 
     def test_interrupted_handoff_before_enable_never_leaves_both_autoload_plists(self):
+        """[control:boot-interrupted-handoff]"""
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
             config = home / ".config/cliproxyapi-mini"

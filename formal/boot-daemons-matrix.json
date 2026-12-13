@@ -11,7 +11,9 @@
         "boot-hubctl-lifecycle",
         "boot-staged-handoff",
         "boot-handoff-failures",
-        "boot-retry-cleanup"
+        "boot-retry-cleanup",
+        "boot-plist-errors",
+        "boot-interrupted-handoff"
       ]
     }
   ],
