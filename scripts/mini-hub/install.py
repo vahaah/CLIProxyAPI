@@ -65,18 +65,22 @@ TOML_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 TOML_MCP_SECTION_RE = re.compile(r'^\[mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))\]$')
 
 
-def private_write(path, content, mode=0o600):
+def private_write_bytes(path, content, mode=0o600):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, temporary = tempfile.mkstemp(prefix=".mini-hub-", dir=path.parent)
     try:
         os.fchmod(fd, mode)
-        with os.fdopen(fd, "w") as stream:
+        with os.fdopen(fd, "wb") as stream:
             stream.write(content)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def private_write(path, content, mode=0o600):
+    private_write_bytes(path, content.encode(), mode=mode)
 
 
 def json_write(path, value):
@@ -545,21 +549,20 @@ def launchctl_prefix(domain):
 
 def write_system_plist(plist_path, content):
     plist_path = Path(plist_path)
-    try:
-        if plist_path.read_text() == content:
-            return False
-    except FileNotFoundError:
-        pass
+    payload = content.encode() if isinstance(content, str) else content
+    existing = load_plist_dict(plist_path)
+    if existing is not None and existing == plistlib.loads(payload):
+        return False
     if os.geteuid() == 0:
         plist_path.parent.mkdir(parents=True, exist_ok=True)
-        private_write(plist_path, content, mode=0o644)
+        private_write_bytes(plist_path, payload, mode=0o644)
         os.chown(plist_path, 0, 0)
         return True
     fd, temporary = tempfile.mkstemp(prefix=".mini-hub-daemon-", suffix=".plist")
     try:
         os.fchmod(fd, 0o644)
-        with os.fdopen(fd, "w") as stream:
-            stream.write(content)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
         subprocess.run(["sudo", "install", "-o", "root", "-g", "wheel", "-m", "0644", temporary, str(plist_path)], check=True)
     finally:
         if os.path.exists(temporary):

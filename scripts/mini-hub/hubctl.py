@@ -107,18 +107,22 @@ def load(name):
     return json.loads((CONFIG / name).read_text())
 
 
-def write_private_text(path, content, mode=0o600):
+def write_private_bytes(path, content, mode=0o600):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, temporary = tempfile.mkstemp(prefix=".mini-hub-", dir=path.parent)
     try:
         os.fchmod(fd, mode)
-        with os.fdopen(fd, "w") as stream:
+        with os.fdopen(fd, "wb") as stream:
             stream.write(content)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def write_private_text(path, content, mode=0o600):
+    write_private_bytes(path, content.encode(), mode=mode)
 
 
 def write_private(path, value):
@@ -212,17 +216,17 @@ def staged_system_daemon_plist(state_dir=None):
 def install_staged_system_plist(staged_plist, system_launch_dir=None, label=LABEL):
     sys_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
     dest = sys_dir / (label + ".plist")
-    content = Path(staged_plist).read_text()
+    payload = Path(staged_plist).read_bytes()
     if os.geteuid() == 0:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        write_private_text(dest, content, mode=0o644)
+        write_private_bytes(dest, payload, mode=0o644)
         os.chown(dest, 0, 0)
         return dest
     fd, temporary = tempfile.mkstemp(prefix=".mini-hub-daemon-", suffix=".plist")
     try:
         os.fchmod(fd, 0o644)
-        with os.fdopen(fd, "w") as stream:
-            stream.write(content)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
         subprocess.run(["sudo", "install", "-o", "root", "-g", "wheel", "-m", "0644", temporary, str(dest)], check=True)
     finally:
         if os.path.exists(temporary):
