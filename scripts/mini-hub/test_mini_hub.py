@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 import xml.parsers.expat
@@ -25,6 +26,25 @@ def load_module(name, filename):
 
 INSTALLER = load_module("mini_hub_install", "install.py")
 HUBCTL = load_module("mini_hub_ctl", "hubctl.py")
+
+
+@contextlib.contextmanager
+def patch_synthetic_account(uid=501, user="mini", gid=20, group="staff"):
+    def lookup_user(requested_uid):
+        if requested_uid != uid:
+            raise KeyError(requested_uid)
+        return types.SimpleNamespace(pw_name=user, pw_gid=gid)
+
+    def lookup_group(requested_gid):
+        if requested_gid != gid:
+            raise KeyError(requested_gid)
+        return types.SimpleNamespace(gr_name=group)
+
+    with patch.object(INSTALLER.os, "getuid", return_value=uid), \
+            patch.object(INSTALLER.os, "geteuid", return_value=uid), \
+            patch.object(INSTALLER.pwd, "getpwuid", side_effect=lookup_user), \
+            patch.object(INSTALLER.grp, "getgrgid", side_effect=lookup_group):
+        yield
 
 
 SAMPLE_MODELS = {
@@ -1181,8 +1201,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                                 SYSTEM_LAUNCH_DIR=system_daemons,
                             ), patch.object(INSTALLER.subprocess, "run", side_effect=overlap_plain_install), \
                                     patch.object(INSTALLER.subprocess, "check_output", side_effect=fake_check_output), \
-                                    patch.object(INSTALLER.os, "getuid", return_value=501), \
-                                    patch.object(INSTALLER.os, "geteuid", return_value=501), \
+                                    patch_synthetic_account(501), \
                                     patch.object(sys, "argv", ["install.py"]), \
                                     patch.object(sys, "platform", "darwin"), \
                                     contextlib.redirect_stdout(io.StringIO()):
@@ -1209,8 +1228,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                 SYSTEM_LAUNCH_DIR=system_daemons,
             ), patch.object(INSTALLER.subprocess, "run", side_effect=overlap_plain_install), \
                     patch.object(INSTALLER.subprocess, "check_output", side_effect=fake_check_output), \
-                    patch.object(INSTALLER.os, "getuid", return_value=501), \
-                    patch.object(INSTALLER.os, "geteuid", return_value=501), \
+                    patch_synthetic_account(501), \
                     patch.object(sys, "argv", ["install.py", "--system-daemon"]), \
                     patch.object(sys, "platform", "darwin"), \
                     contextlib.redirect_stdout(io.StringIO()):
@@ -1221,6 +1239,9 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertEqual(binary_path.read_bytes(), b"build-A")
             self.assertEqual(previous_path.read_bytes(), b"orig-bin")
             self.assertTrue(daemon_plist.exists())
+            parsed_daemon = plistlib.loads(daemon_plist.read_bytes())
+            self.assertEqual(parsed_daemon["UserName"], "mini")
+            self.assertEqual(parsed_daemon["GroupName"], "staff")
             self.assertFalse(user_plist.exists())
 
             for mode in ("install", "hubctl"):
@@ -1605,8 +1626,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                             SYSTEM_LAUNCH_DIR=system_daemons,
                         ), patch.object(INSTALLER.subprocess, "run", side_effect=build_only_run), \
                                 patch.object(INSTALLER.subprocess, "check_output", side_effect=fake_check_output), \
-                                patch.object(INSTALLER.os, "getuid", return_value=501), \
-                                patch.object(INSTALLER.os, "geteuid", return_value=501), \
+                                patch_synthetic_account(501), \
                                 patch.object(sys, "argv", argv), \
                                 patch.object(sys, "platform", "darwin"), \
                                 contextlib.redirect_stdout(io.StringIO()):
@@ -2105,8 +2125,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                 SYSTEM_LAUNCH_DIR=system_daemons,
             ), patch.object(INSTALLER.subprocess, "run", side_effect=fake_run), \
                     patch.object(INSTALLER.subprocess, "check_output", side_effect=fake_check_output), \
-                    patch.object(INSTALLER.os, "getuid", return_value=501), \
-                    patch.object(INSTALLER.os, "geteuid", return_value=501), \
+                    patch_synthetic_account(501), \
                     patch.object(sys, "argv", ["install.py", "--system-daemon", "--no-start"]), \
                     patch.object(sys, "platform", "darwin"), \
                     contextlib.redirect_stdout(io.StringIO()):
@@ -2115,6 +2134,9 @@ class MiniHubHelpersTest(unittest.TestCase):
             staged_plist = state / INSTALLER.STAGED_SYSTEM_PLIST_NAME
             daemon_plist = system_daemons / (INSTALLER.LABEL + ".plist")
             self.assertTrue(staged_plist.exists())
+            parsed_staged = plistlib.loads(staged_plist.read_bytes())
+            self.assertEqual(parsed_staged["UserName"], "mini")
+            self.assertEqual(parsed_staged["GroupName"], "staff")
             self.assertFalse(daemon_plist.exists())
             self.assertFalse((user_agents / (INSTALLER.LABEL + ".plist")).exists())
             self.assertFalse(any(cmd[:2] == ["sudo", "install"] or "launchctl" in cmd for cmd in executed), executed)
