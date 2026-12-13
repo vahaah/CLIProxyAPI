@@ -32,6 +32,14 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def path_exists_strict(path):
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def check_tailscale(environment):
     status = json.loads(subprocess.check_output(["tailscale", "serve", "status", "--json"], text=True))
     device = json.loads(subprocess.check_output(["tailscale", "status", "--json"], text=True))
@@ -87,11 +95,11 @@ def check_usage_tracking(snapshot_path=None, save_path=None, tailscale=False):
         require(path.stat().st_mode & 0o077 == 0, "Private file permissions")
     agent = home / "Library/LaunchAgents/com.vahaah.cliproxyapi-mini.usage-keeper.plist"
     daemon = Path("/Library/LaunchDaemons/com.vahaah.cliproxyapi-mini.usage-keeper.plist")
-    if daemon.exists():
+    if path_exists_strict(daemon):
         service = plistlib.loads(daemon.read_bytes())
         require(service.get("WorkingDirectory") == str(keeper), "Collector daemon working directory mismatch")
         require(service.get("UserName") == pwd.getpwuid(os.getuid()).pw_name, "Collector daemon user mismatch")
-        require(not agent.exists(), "Duplicate user LaunchAgent must be removed when system LaunchDaemon is active")
+        require(not path_exists_strict(agent), "Duplicate user LaunchAgent must be removed when system LaunchDaemon is active")
     else:
         service = plistlib.loads(agent.read_bytes())
     require(service["RunAtLoad"] and service["KeepAlive"], "Automatic collector startup required")

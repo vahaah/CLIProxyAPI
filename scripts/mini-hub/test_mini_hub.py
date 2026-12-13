@@ -1133,6 +1133,101 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertFalse(user_plist.exists())
             self.assertTrue((state / HUBCTL.BACKUP_USER_PLIST_NAME).exists())
 
+    def test_inaccessible_launchd_directory_fails_closed_on_park_and_rollback(self):
+        """[control:boot-strict-exists]"""
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".config/cliproxyapi-mini"
+            state = home / ".local/share/cliproxyapi-mini"
+            user_agents = home / "Library/LaunchAgents"
+            system_daemons = home / "Library/LaunchDaemons"
+            for directory in (config, state, user_agents, system_daemons):
+                directory.mkdir(parents=True)
+            (config / "secrets.json").write_text(json.dumps({"api_key": "a", "management_key": "m"}))
+            service = INSTALLER.build_service_plist(
+                state / "bin/cli-proxy-api",
+                config / "config.yaml",
+                state / "logs",
+                state_dir=state,
+                system_daemon=True,
+                home_dir=home,
+            )
+            user_plist = user_agents / (INSTALLER.LABEL + ".plist")
+            daemon_plist = system_daemons / (INSTALLER.LABEL + ".plist")
+            user_plist.write_text("active user proxy agent")
+            staged_plist = state / HUBCTL.STAGED_SYSTEM_PLIST_NAME
+            staged_plist.write_text(plistlib.dumps(service).decode())
+            executed = []
+
+            def ok_run(cmd, **kwargs):
+                executed.append(cmd)
+                if cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
+                return subprocess.CompletedProcess(cmd, 0)
+
+            user_agents.chmod(0o000)
+            try:
+                with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                        patch.object(INSTALLER.subprocess, "run", side_effect=ok_run), \
+                        patch.object(INSTALLER.os, "getuid", return_value=501), \
+                        patch.object(INSTALLER.os, "geteuid", return_value=501):
+                    with self.assertRaises(PermissionError):
+                        INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+                self.assertFalse(daemon_plist.exists())
+                self.assertEqual(executed, [])
+
+                with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                        patch.object(HUBCTL.subprocess, "run", side_effect=ok_run), \
+                        patch.object(HUBCTL.os, "getuid", return_value=501), \
+                        patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                        patch.object(sys, "argv", ["hubctl", "start"]):
+                    with self.assertRaises(PermissionError):
+                        HUBCTL.main()
+                self.assertFalse(daemon_plist.exists())
+                self.assertEqual(executed, [])
+            finally:
+                user_agents.chmod(0o700)
+
+            def fail_enable_after_locking_system_dir(cmd, **kwargs):
+                if cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
+                    return subprocess.CompletedProcess(cmd, 0)
+                if "enable" in cmd:
+                    system_daemons.chmod(0o000)
+                    raise subprocess.CalledProcessError(1, cmd)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            try:
+                with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                        patch.object(INSTALLER.subprocess, "run", side_effect=fail_enable_after_locking_system_dir), \
+                        patch.object(INSTALLER.os, "getuid", return_value=501), \
+                        patch.object(INSTALLER.os, "geteuid", return_value=501):
+                    with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
+                        INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+                    self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
+                self.assertFalse(user_plist.exists())
+                self.assertTrue((state / INSTALLER.BACKUP_USER_PLIST_NAME).exists())
+            finally:
+                system_daemons.chmod(0o700)
+            daemon_plist.unlink()
+            INSTALLER.restore_user_plist(user_plist, state / INSTALLER.BACKUP_USER_PLIST_NAME)
+
+            staged_plist = state / HUBCTL.STAGED_SYSTEM_PLIST_NAME
+            staged_plist.write_text(plistlib.dumps(service).decode())
+            try:
+                with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                        patch.object(HUBCTL.subprocess, "run", side_effect=fail_enable_after_locking_system_dir), \
+                        patch.object(HUBCTL.os, "getuid", return_value=501), \
+                        patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                        patch.object(sys, "argv", ["hubctl", "start"]):
+                    with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
+                        HUBCTL.main()
+                    self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
+                self.assertFalse(user_plist.exists())
+                self.assertTrue((state / HUBCTL.BACKUP_USER_PLIST_NAME).exists())
+            finally:
+                system_daemons.chmod(0o700)
+
     def test_subsequent_install_detects_system_daemon_without_recreating_user_agent(self):
         """[control:boot-system-daemon-autodetect]"""
         with tempfile.TemporaryDirectory() as temporary:

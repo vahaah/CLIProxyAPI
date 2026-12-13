@@ -464,6 +464,14 @@ def install_clients(client):
             destination.unlink()
 
 
+def path_exists_strict(path):
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def load_plist_dict(path):
     path = Path(path)
     try:
@@ -485,7 +493,7 @@ def is_system_daemon_for_state(plist_path, state_dir):
 
 def has_tailscale_system_daemon(system_launch_dir=None):
     launch_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
-    return any((launch_dir / (name + ".plist")).exists() for name in TAILSCALED_DAEMON_LABELS)
+    return any(path_exists_strict(launch_dir / (name + ".plist")) for name in TAILSCALED_DAEMON_LABELS)
 
 
 def build_service_plist(binary, config_path, logs, state_dir=None, system_daemon=False, user_name=None, group_name=None, home_dir=None):
@@ -563,13 +571,13 @@ def stop_user_agent(label):
 def remove_user_agent(launch_dir, label):
     stop_user_agent(label)
     plist_path = Path(launch_dir) / (label + ".plist")
-    if plist_path.exists():
+    if path_exists_strict(plist_path):
         plist_path.unlink()
 
 
 def remove_system_plist(plist_path):
     plist_path = Path(plist_path)
-    if not plist_path.exists():
+    if not path_exists_strict(plist_path):
         return
     if os.geteuid() == 0:
         plist_path.unlink()
@@ -580,7 +588,7 @@ def remove_system_plist(plist_path):
 def park_user_plist(user_plist, backup_plist):
     user_plist = Path(user_plist)
     backup_plist = Path(backup_plist)
-    if not user_plist.exists():
+    if not path_exists_strict(user_plist):
         return False
     backup_plist.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     shutil.move(str(user_plist), str(backup_plist))
@@ -591,7 +599,7 @@ def park_user_plist(user_plist, backup_plist):
 def restore_user_plist(user_plist, backup_plist):
     user_plist = Path(user_plist)
     backup_plist = Path(backup_plist)
-    if backup_plist.exists() and not user_plist.exists():
+    if path_exists_strict(backup_plist) and not path_exists_strict(user_plist):
         user_plist.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(backup_plist), str(user_plist))
         user_plist.chmod(0o600)
@@ -605,20 +613,33 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
     staged_plist = resolved_state / STAGED_SYSTEM_PLIST_NAME
     backup_plist = resolved_state / BACKUP_USER_PLIST_NAME
     plist_text = plistlib.dumps(service).decode()
-    if not start and user_plist.exists():
+    if not start and path_exists_strict(user_plist):
         private_write(staged_plist, plist_text, mode=0o600)
         return staged_plist
     if not start:
         write_system_plist(plist_path, plist_text)
         return plist_path
-    existed_before = plist_path.exists()
+    existed_before = path_exists_strict(plist_path)
+    path_exists_strict(user_plist)
     stop_user_agent(LABEL)
     parked = park_user_plist(user_plist, backup_plist)
     try:
         write_system_plist(plist_path, plist_text)
-    except (OSError, subprocess.CalledProcessError):
-        if parked and not existed_before and not plist_path.exists():
-            restore_user_plist(user_plist, backup_plist)
+    except (OSError, subprocess.CalledProcessError) as write_error:
+        if parked and not existed_before:
+            try:
+                still_present = path_exists_strict(plist_path)
+            except OSError as check_error:
+                raise RuntimeError(
+                    f"Incomplete rollback: cannot verify absence of {plist_path} ({check_error}) after write error ({write_error})"
+                ) from write_error
+            if not still_present:
+                try:
+                    restore_user_plist(user_plist, backup_plist)
+                except OSError as restore_error:
+                    raise RuntimeError(
+                        f"Incomplete rollback: failed to restore {user_plist} ({restore_error}) after write error ({write_error})"
+                    ) from write_error
         raise
     prefix = launchctl_prefix("system")
     try:
@@ -627,7 +648,7 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
             subprocess.run([*prefix, "kickstart", "-k", "system/" + LABEL], check=True)
         else:
             subprocess.run([*prefix, "bootstrap", "system", str(plist_path)], check=True)
-    except subprocess.CalledProcessError as start_error:
+    except (OSError, subprocess.CalledProcessError) as start_error:
         if not existed_before:
             try:
                 remove_system_plist(plist_path)
@@ -636,11 +657,16 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
                     f"Incomplete rollback: failed to remove {plist_path} ({rollback_error}) after launchd error ({start_error})"
                 ) from start_error
             if parked:
-                restore_user_plist(user_plist, backup_plist)
+                try:
+                    restore_user_plist(user_plist, backup_plist)
+                except OSError as restore_error:
+                    raise RuntimeError(
+                        f"Incomplete rollback: failed to restore {user_plist} ({restore_error}) after launchd error ({start_error})"
+                    ) from start_error
         raise
-    if backup_plist.exists():
+    if path_exists_strict(backup_plist):
         backup_plist.unlink()
-    if staged_plist.exists():
+    if path_exists_strict(staged_plist):
         staged_plist.unlink()
     return plist_path
 

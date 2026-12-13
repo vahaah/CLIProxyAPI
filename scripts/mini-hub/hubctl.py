@@ -155,6 +155,14 @@ def tailscale_binary():
     raise SystemExit("Install Tailscale and sign in on the Mini first.")
 
 
+def path_exists_strict(path):
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def load_plist_dict(path):
     path = Path(path)
     try:
@@ -209,12 +217,12 @@ def install_staged_system_plist(staged_plist, system_launch_dir=None, label=LABE
 
 def has_tailscale_system_daemon(system_launch_dir=None):
     sys_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
-    return any((sys_dir / (name + ".plist")).exists() for name in TAILSCALED_DAEMON_LABELS)
+    return any(path_exists_strict(sys_dir / (name + ".plist")) for name in TAILSCALED_DAEMON_LABELS)
 
 
 def remove_system_plist(plist_path):
     plist_path = Path(plist_path)
-    if not plist_path.exists():
+    if not path_exists_strict(plist_path):
         return
     if os.geteuid() == 0:
         plist_path.unlink()
@@ -225,7 +233,7 @@ def remove_system_plist(plist_path):
 def park_user_plist(user_plist, backup_plist):
     user_plist = Path(user_plist)
     backup_plist = Path(backup_plist)
-    if not user_plist.exists():
+    if not path_exists_strict(user_plist):
         return False
     backup_plist.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     shutil.move(str(user_plist), str(backup_plist))
@@ -236,7 +244,7 @@ def park_user_plist(user_plist, backup_plist):
 def restore_user_plist(user_plist, backup_plist):
     user_plist = Path(user_plist)
     backup_plist = Path(backup_plist)
-    if backup_plist.exists() and not user_plist.exists():
+    if path_exists_strict(backup_plist) and not path_exists_strict(user_plist):
         user_plist.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(backup_plist), str(user_plist))
         user_plist.chmod(0o600)
@@ -246,7 +254,7 @@ def service_target(label=LABEL, state_dir=None, system_launch_dir=None, user_lau
     usr_dir = (USER_DIR / "Library/LaunchAgents") if user_launch_dir is None else Path(user_launch_dir)
     usr_plist = usr_dir / (label + ".plist")
     resolved_uid = os.getuid() if uid is None else uid
-    if usr_plist.exists():
+    if path_exists_strict(usr_plist):
         return "gui/" + str(resolved_uid), usr_plist
     sys_plist = matching_system_daemon_plist(label=label, state_dir=state_dir, system_launch_dir=system_launch_dir)
     if sys_plist is not None:
@@ -283,7 +291,7 @@ def cleanup_legacy_tailscale_agent(user_launch_dir=None, domain=None):
     usr_dir = (USER_DIR / "Library/LaunchAgents") if user_launch_dir is None else Path(user_launch_dir)
     stop_user_agent(ts_label, domain=domain)
     ts_plist = usr_dir / (ts_label + ".plist")
-    if ts_plist.exists():
+    if path_exists_strict(ts_plist):
         ts_plist.unlink()
 
 
@@ -1317,9 +1325,21 @@ def main():
                 try:
                     if staged_daemon is not None:
                         prepared_daemon = install_staged_system_plist(staged_daemon)
-                except (OSError, subprocess.CalledProcessError):
-                    if parked and not existed_before and not target_daemon.exists():
-                        restore_user_plist(plist_path, backup_plist)
+                except (OSError, subprocess.CalledProcessError) as write_error:
+                    if parked and not existed_before:
+                        try:
+                            still_present = path_exists_strict(target_daemon)
+                        except OSError as check_error:
+                            raise RuntimeError(
+                                f"Incomplete rollback: cannot verify absence of {target_daemon} ({check_error}) after write error ({write_error})"
+                            ) from write_error
+                        if not still_present:
+                            try:
+                                restore_user_plist(plist_path, backup_plist)
+                            except OSError as restore_error:
+                                raise RuntimeError(
+                                    f"Incomplete rollback: failed to restore {plist_path} ({restore_error}) after write error ({write_error})"
+                                ) from write_error
                     raise
                 prepared_daemon = target_daemon
                 try:
@@ -1328,7 +1348,7 @@ def main():
                         subprocess.run(launchctl_command(["kickstart", "-k", "system/" + LABEL], "system"), check=True)
                     else:
                         subprocess.run(launchctl_command(["bootstrap", "system", str(prepared_daemon)], "system"), check=True)
-                except subprocess.CalledProcessError as start_error:
+                except (OSError, subprocess.CalledProcessError) as start_error:
                     if not existed_before and prepared_daemon is not None:
                         try:
                             remove_system_plist(prepared_daemon)
@@ -1337,20 +1357,25 @@ def main():
                                 f"Incomplete rollback: failed to remove {prepared_daemon} ({rollback_error}) after launchd error ({start_error})"
                             ) from start_error
                         if parked:
-                            restore_user_plist(plist_path, backup_plist)
+                            try:
+                                restore_user_plist(plist_path, backup_plist)
+                            except OSError as restore_error:
+                                raise RuntimeError(
+                                    f"Incomplete rollback: failed to restore {plist_path} ({restore_error}) after launchd error ({start_error})"
+                                ) from start_error
                     raise
-                if backup_plist.exists():
+                if path_exists_strict(backup_plist):
                     backup_plist.unlink()
-                if staged_daemon is not None and staged_daemon.exists():
+                if staged_daemon is not None and path_exists_strict(staged_daemon):
                     staged_daemon.unlink()
                 cleanup_legacy_tailscale_agent(user_launch_dir=plist_path.parent, domain=domain)
             elif domain == "system":
                 if not is_service_loaded("system/" + LABEL, "system"):
                     subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
                     subprocess.run(launchctl_command(["bootstrap", "system", str(plist_path)], "system"), check=True)
-                if backup_plist.exists():
+                if path_exists_strict(backup_plist):
                     backup_plist.unlink()
-                if staged_daemon is not None and staged_daemon.exists():
+                if staged_daemon is not None and path_exists_strict(staged_daemon):
                     staged_daemon.unlink()
                 cleanup_legacy_tailscale_agent()
             else:
