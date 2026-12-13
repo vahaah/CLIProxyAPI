@@ -1627,6 +1627,53 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertFalse(user_plist.exists())
             self.assertTrue((state / HUBCTL.BACKUP_USER_PLIST_NAME).exists())
 
+            daemon_plist.unlink()
+            (state / HUBCTL.BACKUP_USER_PLIST_NAME).unlink()
+            if staged_plist.exists():
+                staged_plist.unlink()
+            user_plist.write_text("active user proxy agent")
+
+            def interrupt_before_copy(cmd, **kwargs):
+                if cmd[:2] == ["sudo", "install"]:
+                    raise KeyboardInterrupt("simulated power cut before system copy")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.multiple(INSTALLER, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(INSTALLER.subprocess, "run", side_effect=interrupt_before_copy), \
+                    patch.object(INSTALLER.os, "getuid", return_value=501), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501):
+                with self.assertRaises(KeyboardInterrupt):
+                    INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+            self.assertFalse(daemon_plist.exists())
+            self.assertFalse(user_plist.exists())
+            self.assertTrue((state / HUBCTL.BACKUP_USER_PLIST_NAME).exists())
+            self.assertTrue(staged_plist.exists())
+
+            recovered = []
+
+            def recover_run(cmd, **kwargs):
+                recovered.append(cmd)
+                if cmd[:2] == ["sudo", "install"]:
+                    shutil.copy2(cmd[-2], cmd[-1])
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[-2:] == ["print", "system/" + HUBCTL.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 113)
+                if cmd[-2:] == ["print", "gui/501/" + HUBCTL.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 113)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=recover_run), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["hubctl", "start"]):
+                HUBCTL.main()
+            self.assertTrue(daemon_plist.exists())
+            self.assertFalse(user_plist.exists())
+            self.assertFalse((state / HUBCTL.BACKUP_USER_PLIST_NAME).exists())
+            self.assertFalse(staged_plist.exists())
+            self.assertIn(["sudo", "launchctl", "bootstrap", "system", str(daemon_plist)], recovered)
+
     def test_inaccessible_launchd_directory_fails_closed_on_park_and_rollback(self):
         """[control:boot-strict-exists]"""
         with tempfile.TemporaryDirectory() as temporary:

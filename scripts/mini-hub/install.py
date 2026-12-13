@@ -687,7 +687,7 @@ def rollback_system_handoff(
     prefix=("launchctl",),
 ):
     if existed_before:
-        return
+        return False
     if check_system_loaded:
         try:
             system_loaded = is_service_loaded("system/" + LABEL, prefix=prefix)
@@ -716,7 +716,7 @@ def rollback_system_handoff(
             raise RuntimeError(
                 f"Incomplete rollback: {plist_path} still exists after removal following launchd error ({cause})"
             ) from cause
-        return
+        return False
     try:
         restore_user_plist(user_plist, backup_plist)
     except OSError as restore_error:
@@ -732,6 +732,7 @@ def rollback_system_handoff(
             raise RuntimeError(
                 f"Incomplete rollback: failed to reload {user_plist} ({reload_error}) after handoff error ({cause})"
             ) from cause
+    return True
 
 
 def install_system_daemon(service, user_launch_dir, system_launch_dir=None, start=True, state_dir=None, _locked=False):
@@ -745,6 +746,7 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
     lock_ctx = contextlib.nullcontext() if _locked else handoff_lock(resolved_state)
     with lock_ctx:
         existing_system = load_validated_daemon_plist(plist_path, resolved_state)
+        existing_staged = load_validated_daemon_plist(staged_plist, resolved_state)
         if not start and path_exists_strict(user_plist):
             private_write(staged_plist, plist_text, mode=0o600)
             return staged_plist
@@ -752,13 +754,21 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
             write_system_plist(plist_path, plist_text)
             return plist_path
         existed_before = existing_system is not None
+        staged_existed_before = existing_staged is not None
         path_exists_strict(user_plist)
-        stopped_user = stop_user_agent(LABEL)
+        if not existed_before:
+            private_write(staged_plist, plist_text, mode=0o600)
+        try:
+            stopped_user = stop_user_agent(LABEL)
+        except (OSError, subprocess.CalledProcessError):
+            if not existed_before and not staged_existed_before and path_exists_strict(staged_plist):
+                staged_plist.unlink()
+            raise
         try:
             park_user_plist(user_plist, backup_plist)
             write_system_plist(plist_path, plist_text)
         except (OSError, subprocess.CalledProcessError) as write_error:
-            rollback_system_handoff(
+            rolled_back = rollback_system_handoff(
                 write_error,
                 plist_path,
                 user_plist,
@@ -767,6 +777,8 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
                 stopped_user=stopped_user,
                 check_system_loaded=False,
             )
+            if rolled_back and not staged_existed_before and path_exists_strict(staged_plist):
+                staged_plist.unlink()
             raise
         prefix = launchctl_prefix("system")
         try:
@@ -776,7 +788,7 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
             else:
                 subprocess.run([*prefix, "bootstrap", "system", str(plist_path)], check=True)
         except (OSError, subprocess.CalledProcessError) as start_error:
-            rollback_system_handoff(
+            rolled_back = rollback_system_handoff(
                 start_error,
                 plist_path,
                 user_plist,
@@ -786,6 +798,8 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
                 check_system_loaded=True,
                 prefix=prefix,
             )
+            if rolled_back and not staged_existed_before and path_exists_strict(staged_plist):
+                staged_plist.unlink()
             raise
         if path_exists_strict(backup_plist):
             backup_plist.unlink()
