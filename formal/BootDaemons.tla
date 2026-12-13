@@ -68,7 +68,8 @@ HandoffRestoreGui == /\ "backup" \in proxy_files
                      /\ proxy_loaded = {}
                      /\ disk_unlocked = TRUE
                      /\ proxy_files' = (proxy_files \ {"backup"}) \cup {"gui"}
-                     /\ UNCHANGED <<proxy_loaded, collector_domain, ts_daemon, ts_agent_file, disk_unlocked, logged_in>>
+                     /\ proxy_loaded' = IF logged_in THEN {"gui"} ELSE {}
+                     /\ UNCHANGED <<collector_domain, ts_daemon, ts_agent_file, disk_unlocked, logged_in>>
 
 HandoffTsCleanupFail == /\ "system" \in proxy_files
                         /\ "backup" \in proxy_files

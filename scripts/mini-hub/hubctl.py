@@ -283,6 +283,13 @@ def stop_user_agent(label, domain=None):
     target = resolved_domain + "/" + label
     if is_service_loaded(target, resolved_domain):
         subprocess.run(["launchctl", "bootout", target], check=True)
+        return True
+    return False
+
+
+def reload_user_agent(user_plist, domain=None):
+    resolved_domain = ("gui/" + str(os.getuid())) if domain is None else domain
+    subprocess.run(["launchctl", "bootstrap", resolved_domain, str(user_plist)], check=True)
 
 
 def cleanup_legacy_tailscale_agent(user_launch_dir=None, domain=None):
@@ -1319,7 +1326,7 @@ def main():
             prepared_daemon = matching_system_daemon_plist()
             backup_plist = STATE / BACKUP_USER_PLIST_NAME
             if domain != "system" and (staged_daemon is not None or prepared_daemon is not None):
-                stop_user_agent(LABEL, domain=domain)
+                stopped_user = stop_user_agent(LABEL, domain=domain)
                 existed_before = prepared_daemon is not None
                 target_daemon = prepared_daemon if prepared_daemon is not None else (SYSTEM_LAUNCH_DIR / (LABEL + ".plist"))
                 parked = park_user_plist(plist_path, backup_plist)
@@ -1327,7 +1334,7 @@ def main():
                     if staged_daemon is not None:
                         prepared_daemon = install_staged_system_plist(staged_daemon)
                 except (OSError, subprocess.CalledProcessError) as write_error:
-                    if parked and not existed_before:
+                    if not existed_before:
                         try:
                             still_present = path_exists_strict(target_daemon)
                         except OSError as check_error:
@@ -1335,12 +1342,21 @@ def main():
                                 f"Incomplete rollback: cannot verify absence of {target_daemon} ({check_error}) after write error ({write_error})"
                             ) from write_error
                         if not still_present:
-                            try:
-                                restore_user_plist(plist_path, backup_plist)
-                            except OSError as restore_error:
-                                raise RuntimeError(
-                                    f"Incomplete rollback: failed to restore {plist_path} ({restore_error}) after write error ({write_error})"
-                                ) from write_error
+                            if parked:
+                                try:
+                                    restore_user_plist(plist_path, backup_plist)
+                                except OSError as restore_error:
+                                    raise RuntimeError(
+                                        f"Incomplete rollback: failed to restore {plist_path} ({restore_error}) after write error ({write_error})"
+                                    ) from write_error
+                            if stopped_user:
+                                try:
+                                    if path_exists_strict(plist_path):
+                                        reload_user_agent(plist_path, domain=domain)
+                                except (OSError, subprocess.CalledProcessError) as reload_error:
+                                    raise RuntimeError(
+                                        f"Incomplete rollback: failed to reload {plist_path} ({reload_error}) after write error ({write_error})"
+                                    ) from write_error
                     raise
                 prepared_daemon = target_daemon
                 try:
@@ -1363,6 +1379,14 @@ def main():
                             except OSError as restore_error:
                                 raise RuntimeError(
                                     f"Incomplete rollback: failed to restore {plist_path} ({restore_error}) after launchd error ({start_error})"
+                                ) from start_error
+                        if stopped_user:
+                            try:
+                                if path_exists_strict(plist_path):
+                                    reload_user_agent(plist_path, domain=domain)
+                            except (OSError, subprocess.CalledProcessError) as reload_error:
+                                raise RuntimeError(
+                                    f"Incomplete rollback: failed to reload {plist_path} ({reload_error}) after launchd error ({start_error})"
                                 ) from start_error
                     raise
                 if path_exists_strict(backup_plist):

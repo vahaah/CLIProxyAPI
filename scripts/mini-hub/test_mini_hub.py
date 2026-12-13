@@ -840,7 +840,7 @@ class MiniHubHelpersTest(unittest.TestCase):
                     return subprocess.CompletedProcess(cmd, 0)
                 if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
                     return subprocess.CompletedProcess(cmd, 113)
-                if "bootstrap" in cmd:
+                if "bootstrap" in cmd and "system" in cmd:
                     if kwargs.get("check"):
                         raise subprocess.CalledProcessError(5, cmd)
                     return subprocess.CompletedProcess(cmd, 5)
@@ -854,10 +854,24 @@ class MiniHubHelpersTest(unittest.TestCase):
                     INSTALLER.install_system_daemon(service, user_agents, system_launch_dir=system_daemons, start=True)
             self.assertTrue(user_plist.exists())
             self.assertFalse((system_daemons / (INSTALLER.LABEL + ".plist")).exists())
+            self.assertIn(["launchctl", "bootstrap", "gui/501", str(user_plist)], seen)
 
             seen.clear()
             staged_plist = state / HUBCTL.STAGED_SYSTEM_PLIST_NAME
             staged_plist.write_text(plistlib.dumps(service).decode())
+            with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                    patch.object(HUBCTL.subprocess, "run", side_effect=fail_bootstrap), \
+                    patch.object(HUBCTL.os, "getuid", return_value=501), \
+                    patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["hubctl", "start"]):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    HUBCTL.main()
+            self.assertTrue(user_plist.exists())
+            self.assertTrue(staged_plist.exists())
+            self.assertFalse((system_daemons / (HUBCTL.LABEL + ".plist")).exists())
+            self.assertIn(["launchctl", "bootstrap", "gui/501", str(user_plist)], seen)
+
+            seen.clear()
             with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
                     patch.object(HUBCTL.subprocess, "run", side_effect=fail_bootout), \
                     patch.object(HUBCTL.os, "getuid", return_value=501), \

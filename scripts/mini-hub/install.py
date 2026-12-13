@@ -566,6 +566,13 @@ def stop_user_agent(label):
     target = "gui/" + str(os.getuid()) + "/" + label
     if is_service_loaded(target):
         subprocess.run(["launchctl", "bootout", target], check=True)
+        return True
+    return False
+
+
+def reload_user_agent(user_plist, domain=None):
+    resolved_domain = ("gui/" + str(os.getuid())) if domain is None else domain
+    subprocess.run(["launchctl", "bootstrap", resolved_domain, str(user_plist)], check=True)
 
 
 def remove_user_agent(launch_dir, label):
@@ -621,12 +628,12 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
         return plist_path
     existed_before = path_exists_strict(plist_path)
     path_exists_strict(user_plist)
-    stop_user_agent(LABEL)
+    stopped_user = stop_user_agent(LABEL)
     parked = park_user_plist(user_plist, backup_plist)
     try:
         write_system_plist(plist_path, plist_text)
     except (OSError, subprocess.CalledProcessError) as write_error:
-        if parked and not existed_before:
+        if not existed_before:
             try:
                 still_present = path_exists_strict(plist_path)
             except OSError as check_error:
@@ -634,12 +641,21 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
                     f"Incomplete rollback: cannot verify absence of {plist_path} ({check_error}) after write error ({write_error})"
                 ) from write_error
             if not still_present:
-                try:
-                    restore_user_plist(user_plist, backup_plist)
-                except OSError as restore_error:
-                    raise RuntimeError(
-                        f"Incomplete rollback: failed to restore {user_plist} ({restore_error}) after write error ({write_error})"
-                    ) from write_error
+                if parked:
+                    try:
+                        restore_user_plist(user_plist, backup_plist)
+                    except OSError as restore_error:
+                        raise RuntimeError(
+                            f"Incomplete rollback: failed to restore {user_plist} ({restore_error}) after write error ({write_error})"
+                        ) from write_error
+                if stopped_user:
+                    try:
+                        if path_exists_strict(user_plist):
+                            reload_user_agent(user_plist)
+                    except (OSError, subprocess.CalledProcessError) as reload_error:
+                        raise RuntimeError(
+                            f"Incomplete rollback: failed to reload {user_plist} ({reload_error}) after write error ({write_error})"
+                        ) from write_error
         raise
     prefix = launchctl_prefix("system")
     try:
@@ -662,6 +678,14 @@ def install_system_daemon(service, user_launch_dir, system_launch_dir=None, star
                 except OSError as restore_error:
                     raise RuntimeError(
                         f"Incomplete rollback: failed to restore {user_plist} ({restore_error}) after launchd error ({start_error})"
+                    ) from start_error
+            if stopped_user:
+                try:
+                    if path_exists_strict(user_plist):
+                        reload_user_agent(user_plist)
+                except (OSError, subprocess.CalledProcessError) as reload_error:
+                    raise RuntimeError(
+                        f"Incomplete rollback: failed to reload {user_plist} ({reload_error}) after launchd error ({start_error})"
                     ) from start_error
         raise
     if path_exists_strict(backup_plist):
