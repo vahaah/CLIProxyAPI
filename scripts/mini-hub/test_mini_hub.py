@@ -1131,6 +1131,10 @@ class MiniHubHelpersTest(unittest.TestCase):
             (config / "static").mkdir(parents=True, exist_ok=True)
             (config / "config.yaml").write_text("existing\n")
             (config / "static/management.html").write_text("panel")
+            binary_path = state / "bin/cli-proxy-api"
+            binary_path.parent.mkdir(parents=True, exist_ok=True)
+            binary_path.write_bytes(b"orig-bin")
+            previous_path = Path(str(binary_path) + ".previous")
             user_plist.write_text("active user proxy agent")
             if daemon_plist.exists():
                 daemon_plist.unlink()
@@ -1142,6 +1146,8 @@ class MiniHubHelpersTest(unittest.TestCase):
             plain_overlap_errors = []
             nested_plain_ran = False
             gui_loaded = True
+            current_build = b"build-A"
+            binary_at_bootstrap = None
 
             def fake_check_output(cmd, **kwargs):
                 if cmd[0] == "/usr/bin/xcrun":
@@ -1151,9 +1157,9 @@ class MiniHubHelpersTest(unittest.TestCase):
                 return "deadbeef\n"
 
             def overlap_plain_install(cmd, **kwargs):
-                nonlocal nested_plain_ran, gui_loaded
+                nonlocal nested_plain_ran, gui_loaded, current_build, binary_at_bootstrap
                 if cmd[0] == "go":
-                    Path(cmd[cmd.index("-o") + 1]).write_bytes(b"proxy-bin")
+                    Path(cmd[cmd.index("-o") + 1]).write_bytes(current_build)
                     return subprocess.CompletedProcess(cmd, 0)
                 if cmd[-2:] == ["bootout", "gui/501/" + INSTALLER.LABEL]:
                     gui_loaded = False
@@ -1163,6 +1169,8 @@ class MiniHubHelpersTest(unittest.TestCase):
                 if cmd[:2] == ["sudo", "install"]:
                     if not nested_plain_ran:
                         nested_plain_ran = True
+                        previous_build = current_build
+                        current_build = b"build-B"
                         try:
                             with patch.multiple(
                                 INSTALLER,
@@ -1181,7 +1189,12 @@ class MiniHubHelpersTest(unittest.TestCase):
                                 INSTALLER.main()
                         except RuntimeError as error:
                             plain_overlap_errors.append(error)
+                        finally:
+                            current_build = previous_build
                     shutil.copy2(cmd[-2], cmd[-1])
+                    return subprocess.CompletedProcess(cmd, 0)
+                if "bootstrap" in cmd and "system" in cmd:
+                    binary_at_bootstrap = binary_path.read_bytes()
                     return subprocess.CompletedProcess(cmd, 0)
                 if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
                     return subprocess.CompletedProcess(cmd, 113)
@@ -1204,6 +1217,9 @@ class MiniHubHelpersTest(unittest.TestCase):
                 INSTALLER.main()
             self.assertEqual(len(plain_overlap_errors), 1)
             self.assertIn("handoff", str(plain_overlap_errors[0]).lower())
+            self.assertEqual(binary_at_bootstrap, b"build-A")
+            self.assertEqual(binary_path.read_bytes(), b"build-A")
+            self.assertEqual(previous_path.read_bytes(), b"orig-bin")
             self.assertTrue(daemon_plist.exists())
             self.assertFalse(user_plist.exists())
 

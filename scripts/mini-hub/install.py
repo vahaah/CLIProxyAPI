@@ -858,90 +858,91 @@ def main():
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     for directory in (CONFIG, STATE):
         directory.chmod(0o700)
-    runtime = (HERE / "hubctl.py").read_text()
-    runtime = "#!" + sys.executable + "\n" + runtime.split("\n", 1)[1]
-    private_write(STATE / "hubctl.py", runtime, 0o700)
-    private_write(STATE / "install.py", (HERE / "install.py").read_text(), 0o700)
-    bundled_mcp = HERE / "mcp-servers.json"
-    if bundled_mcp.exists():
-        mcp_text = bundled_mcp.read_text()
-        private_write(STATE / "mcp-servers.json", mcp_text, 0o600)
-        if not (CONFIG / "mcp-servers.json").exists():
-            private_write(CONFIG / "mcp-servers.json", mcp_text, 0o600)
-    if args.client:
-        install_clients(json.loads((HERE / "client.json").read_text()))
-        print(f"Installed {', '.join(CLIENT_COMMANDS)} in {COMMANDS}")
-        print("Next: run `hubctl status` and `hubctl sync-clients` to sync all live hub models and default MCP servers.")
-        return
-    if args.helpers:
-        client_path = CONFIG / "client.json"
-        if not client_path.exists():
-            raise SystemExit(f"Missing existing client configuration: {client_path}")
-        install_clients(json.loads(client_path.read_text()))
-        print(f"Updated {', '.join(CLIENT_COMMANDS)} in {COMMANDS}")
-        return
-    binary_dir = STATE / "bin"
-    binary_dir.mkdir(mode=0o700, exist_ok=True)
-    binary = binary_dir / "cli-proxy-api"
-    build_env = dict(os.environ)
-    # Use the installed CLT SDK, even if full Xcode awaits license acceptance.
-    clt = Path("/Library/Developer/CommandLineTools")
-    if (clt / "usr/bin/clang").exists():
-        build_env.update(DEVELOPER_DIR=str(clt), CC=str(clt / "usr/bin/clang"))
-        build_env["SDKROOT"] = subprocess.check_output(
-            ["/usr/bin/xcrun", "--show-sdk-path"], env=build_env, text=True
-        ).strip()
-    build_env["CGO_ENABLED"] = "1"
-    repository = HERE.parent.parent
-    revision = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=repository, text=True).strip()
-    version = subprocess.check_output(["git", "describe", "--tags", "--abbrev=0"], cwd=repository, text=True).strip()
-    build_date = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    print("Building native proxy from your fork...", flush=True)
-    subprocess.run([
-        "go", "build", "-p", "4", "-trimpath", "-ldflags",
-        f"-s -w -X main.Version={version}-mini-hub -X main.Commit={revision} -X main.BuildDate={build_date}",
-        "-o", str(binary) + ".new", "./cmd/server",
-    ], cwd=repository, env=build_env, check=True)
-    if binary.exists():
-        shutil.copy2(binary, str(binary) + ".previous")
-    os.replace(str(binary) + ".new", binary)
-    secret_path = CONFIG / "secrets.json"
-    if secret_path.exists():
-        credentials = json.loads(secret_path.read_text())
-    else:
-        credentials = {"api_key": secrets.token_urlsafe(48), "management_key": secrets.token_urlsafe(48)}
-        json_write(secret_path, credentials)
-    auth_dir = USER_DIR / ".cli-proxy-api"
-    auth_dir.mkdir(mode=0o700, exist_ok=True)
-    auth_dir.chmod(0o700)
-    config_path = CONFIG / "config.yaml"
-    if not config_path.exists():
-        template = (HERE / "config.template.yaml").read_text()
-        for marker, value in {
-            "__MANAGEMENT_KEY__": credentials["management_key"],
-            "__API_KEY__": credentials["api_key"],
-            "__AUTH_DIR__": str(auth_dir),
-        }.items():
-            template = template.replace(marker, json.dumps(value))
-        private_write(config_path, template)
-    config_path.chmod(0o600)
-    panel = CONFIG / "static/management.html"
-    if not panel.exists():
-        with urllib.request.urlopen(PANEL_URL, timeout=30) as response:
-            asset = response.read()
-        if hashlib.sha256(asset).hexdigest() != PANEL_SHA256:
-            raise SystemExit("Management panel checksum mismatch; service not started.")
-        private_write(panel, asset.decode())
-    install_clients({"base_url": "http://127.0.0.1:8317", "api_key": credentials["api_key"]})
-    logs = STATE / "logs"
-    logs.mkdir(mode=0o700, exist_ok=True)
-    launch_dir = USER_DIR / "Library/LaunchAgents"
-    launch_dir.mkdir(parents=True, exist_ok=True)
-    staged_system_plist = STATE / STAGED_SYSTEM_PLIST_NAME
     with handoff_lock(STATE):
-        existing_system_daemon = is_system_daemon_for_state(SYSTEM_LAUNCH_DIR / (LABEL + ".plist"), STATE)
-        existing_staged_daemon = is_system_daemon_for_state(staged_system_plist, STATE)
-        use_system_daemon = args.system_daemon or existing_system_daemon or existing_staged_daemon
+        staged_system_plist = STATE / STAGED_SYSTEM_PLIST_NAME
+        if not args.client and not args.helpers:
+            existing_system_daemon = is_system_daemon_for_state(SYSTEM_LAUNCH_DIR / (LABEL + ".plist"), STATE)
+            existing_staged_daemon = is_system_daemon_for_state(staged_system_plist, STATE)
+            use_system_daemon = args.system_daemon or existing_system_daemon or existing_staged_daemon
+        runtime = (HERE / "hubctl.py").read_text()
+        runtime = "#!" + sys.executable + "\n" + runtime.split("\n", 1)[1]
+        private_write(STATE / "hubctl.py", runtime, 0o700)
+        private_write(STATE / "install.py", (HERE / "install.py").read_text(), 0o700)
+        bundled_mcp = HERE / "mcp-servers.json"
+        if bundled_mcp.exists():
+            mcp_text = bundled_mcp.read_text()
+            private_write(STATE / "mcp-servers.json", mcp_text, 0o600)
+            if not (CONFIG / "mcp-servers.json").exists():
+                private_write(CONFIG / "mcp-servers.json", mcp_text, 0o600)
+        if args.client:
+            install_clients(json.loads((HERE / "client.json").read_text()))
+            print(f"Installed {', '.join(CLIENT_COMMANDS)} in {COMMANDS}")
+            print("Next: run `hubctl status` and `hubctl sync-clients` to sync all live hub models and default MCP servers.")
+            return
+        if args.helpers:
+            client_path = CONFIG / "client.json"
+            if not client_path.exists():
+                raise SystemExit(f"Missing existing client configuration: {client_path}")
+            install_clients(json.loads(client_path.read_text()))
+            print(f"Updated {', '.join(CLIENT_COMMANDS)} in {COMMANDS}")
+            return
+        binary_dir = STATE / "bin"
+        binary_dir.mkdir(mode=0o700, exist_ok=True)
+        binary = binary_dir / "cli-proxy-api"
+        build_env = dict(os.environ)
+        # Use the installed CLT SDK, even if full Xcode awaits license acceptance.
+        clt = Path("/Library/Developer/CommandLineTools")
+        if (clt / "usr/bin/clang").exists():
+            build_env.update(DEVELOPER_DIR=str(clt), CC=str(clt / "usr/bin/clang"))
+            build_env["SDKROOT"] = subprocess.check_output(
+                ["/usr/bin/xcrun", "--show-sdk-path"], env=build_env, text=True
+            ).strip()
+        build_env["CGO_ENABLED"] = "1"
+        repository = HERE.parent.parent
+        revision = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=repository, text=True).strip()
+        version = subprocess.check_output(["git", "describe", "--tags", "--abbrev=0"], cwd=repository, text=True).strip()
+        build_date = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        print("Building native proxy from your fork...", flush=True)
+        subprocess.run([
+            "go", "build", "-p", "4", "-trimpath", "-ldflags",
+            f"-s -w -X main.Version={version}-mini-hub -X main.Commit={revision} -X main.BuildDate={build_date}",
+            "-o", str(binary) + ".new", "./cmd/server",
+        ], cwd=repository, env=build_env, check=True)
+        if binary.exists():
+            shutil.copy2(binary, str(binary) + ".previous")
+        os.replace(str(binary) + ".new", binary)
+        secret_path = CONFIG / "secrets.json"
+        if secret_path.exists():
+            credentials = json.loads(secret_path.read_text())
+        else:
+            credentials = {"api_key": secrets.token_urlsafe(48), "management_key": secrets.token_urlsafe(48)}
+            json_write(secret_path, credentials)
+        auth_dir = USER_DIR / ".cli-proxy-api"
+        auth_dir.mkdir(mode=0o700, exist_ok=True)
+        auth_dir.chmod(0o700)
+        config_path = CONFIG / "config.yaml"
+        if not config_path.exists():
+            template = (HERE / "config.template.yaml").read_text()
+            for marker, value in {
+                "__MANAGEMENT_KEY__": credentials["management_key"],
+                "__API_KEY__": credentials["api_key"],
+                "__AUTH_DIR__": str(auth_dir),
+            }.items():
+                template = template.replace(marker, json.dumps(value))
+            private_write(config_path, template)
+        config_path.chmod(0o600)
+        panel = CONFIG / "static/management.html"
+        if not panel.exists():
+            with urllib.request.urlopen(PANEL_URL, timeout=30) as response:
+                asset = response.read()
+            if hashlib.sha256(asset).hexdigest() != PANEL_SHA256:
+                raise SystemExit("Management panel checksum mismatch; service not started.")
+            private_write(panel, asset.decode())
+        install_clients({"base_url": "http://127.0.0.1:8317", "api_key": credentials["api_key"]})
+        logs = STATE / "logs"
+        logs.mkdir(mode=0o700, exist_ok=True)
+        launch_dir = USER_DIR / "Library/LaunchAgents"
+        launch_dir.mkdir(parents=True, exist_ok=True)
         service = build_service_plist(binary, config_path, logs, state_dir=STATE, system_daemon=use_system_daemon, home_dir=USER_DIR)
         install_tailscale_login(launch_dir, logs, start=not args.no_start)
         if use_system_daemon:
