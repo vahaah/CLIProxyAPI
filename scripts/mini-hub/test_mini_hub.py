@@ -2200,9 +2200,13 @@ class MiniHubHelpersTest(unittest.TestCase):
                         patch.object(INSTALLER.subprocess, "run", side_effect=refresh_stage_run), \
                         patch.object(INSTALLER.os, "getuid", return_value=501), \
                         patch.object(INSTALLER.os, "geteuid", return_value=501):
-                    expected_exc = KeyboardInterrupt if interruption == "cut_before_enable" else subprocess.CalledProcessError
-                    with self.assertRaises(expected_exc):
-                        INSTALLER.install_system_daemon(service_10, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+                    if interruption == "cut_before_enable":
+                        with self.assertRaises(KeyboardInterrupt):
+                            INSTALLER.install_system_daemon(service_10, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
+                            INSTALLER.install_system_daemon(service_10, user_agents, system_launch_dir=system_daemons, start=True, state_dir=state)
+                        self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
                 self.assertEqual(plistlib.loads(daemon_plist.read_bytes())["ThrottleInterval"], 10, interruption)
                 self.assertEqual(plistlib.loads(staged_plist.read_bytes())["ThrottleInterval"], 10, interruption)
 
@@ -2726,6 +2730,125 @@ class MiniHubHelpersTest(unittest.TestCase):
             self.assertLess(executed.index(bootout_cmd), install_idx)
             self.assertLess(install_idx, executed.index(bootstrap_cmd))
             self.assertNotIn(["sudo", "launchctl", "kickstart", "-k", "system/" + HUBCTL.LABEL], executed)
+
+            for path_kind in ("install_copy_fail", "install_bootstrap_fail", "hubctl_gui_copy_fail", "hubctl_system_copy_fail", "hubctl_system_bootstrap_fail"):
+                daemon_plist.write_text(plistlib.dumps(stale_plist).decode())
+                user_plist = user_agents / (HUBCTL.LABEL + ".plist")
+                if path_kind == "hubctl_gui_copy_fail":
+                    user_plist.write_text("active user proxy agent")
+                elif user_plist.exists():
+                    user_plist.unlink()
+                backup_plist = state / HUBCTL.BACKUP_USER_PLIST_NAME
+                if backup_plist.exists():
+                    backup_plist.unlink()
+                if path_kind.startswith("hubctl_"):
+                    staged_plist.write_text(plistlib.dumps(existing_plist).decode())
+                elif staged_plist.exists():
+                    staged_plist.unlink()
+                executed.clear()
+                system_loaded = True
+                loaded_args = stale_plist["ProgramArguments"]
+                fail_once = True
+
+                def fail_update_run(cmd, **kwargs):
+                    nonlocal system_loaded, loaded_args, fail_once
+                    executed.append(cmd)
+                    if cmd[0] == "go":
+                        Path(cmd[cmd.index("-o") + 1]).write_bytes(b"proxy-bin")
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if cmd[:2] == ["sudo", "install"]:
+                        if fail_once and path_kind.endswith("_copy_fail"):
+                            fail_once = False
+                            raise subprocess.CalledProcessError(1, cmd)
+                        shutil.copy2(cmd[-2], cmd[-1])
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if len(cmd) >= 2 and cmd[-2] == "print" and cmd[-1].startswith("gui/"):
+                        return subprocess.CompletedProcess(cmd, 113)
+                    if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                        return subprocess.CompletedProcess(cmd, 0 if system_loaded else 113)
+                    if cmd[-2:] == ["bootout", "system/" + INSTALLER.LABEL]:
+                        system_loaded = False
+                        loaded_args = None
+                        return subprocess.CompletedProcess(cmd, 0)
+                    if "bootstrap" in cmd and "system" in cmd:
+                        if fail_once and path_kind.endswith("_bootstrap_fail"):
+                            fail_once = False
+                            raise subprocess.CalledProcessError(5, cmd)
+                        system_loaded = True
+                        loaded_args = plistlib.loads(daemon_plist.read_bytes())["ProgramArguments"]
+                        return subprocess.CompletedProcess(cmd, 0)
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                if path_kind.startswith("install_"):
+                    with patch.multiple(
+                        INSTALLER,
+                        USER_DIR=home,
+                        CONFIG=config,
+                        STATE=state,
+                        COMMANDS=commands,
+                        SYSTEM_LAUNCH_DIR=system_daemons,
+                    ), patch.object(INSTALLER.subprocess, "run", side_effect=fail_update_run), \
+                            patch.object(INSTALLER.subprocess, "check_output", side_effect=fake_check_output), \
+                            patch.object(INSTALLER.os, "geteuid", return_value=501), \
+                            patch.object(sys, "argv", ["install.py"]), \
+                            patch.object(sys, "platform", "darwin"), \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            INSTALLER.main()
+                else:
+                    with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state, SYSTEM_LAUNCH_DIR=system_daemons), \
+                            patch.object(HUBCTL.subprocess, "run", side_effect=fail_update_run), \
+                            patch.object(HUBCTL.os, "getuid", return_value=501), \
+                            patch.object(HUBCTL.os, "geteuid", return_value=501), \
+                            patch.object(sys, "argv", ["hubctl", "start"]):
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            HUBCTL.main()
+
+                self.assertEqual(plistlib.loads(daemon_plist.read_bytes()), stale_plist, path_kind)
+                self.assertTrue(system_loaded, path_kind)
+                self.assertEqual(loaded_args, stale_plist["ProgramArguments"], path_kind)
+                if path_kind.startswith("hubctl_"):
+                    self.assertTrue(staged_plist.exists(), path_kind)
+
+            daemon_plist.write_text(plistlib.dumps(stale_plist).decode())
+            if staged_plist.exists():
+                staged_plist.unlink()
+            system_loaded = True
+
+            def fail_copy_and_restore(cmd, **kwargs):
+                nonlocal system_loaded
+                if cmd[0] == "go":
+                    Path(cmd[cmd.index("-o") + 1]).write_bytes(b"proxy-bin")
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[:2] == ["sudo", "install"]:
+                    raise subprocess.CalledProcessError(1, cmd)
+                if len(cmd) >= 2 and cmd[-2] == "print" and cmd[-1].startswith("gui/"):
+                    return subprocess.CompletedProcess(cmd, 113)
+                if cmd[-2:] == ["print", "system/" + INSTALLER.LABEL]:
+                    return subprocess.CompletedProcess(cmd, 0 if system_loaded else 113)
+                if cmd[-2:] == ["bootout", "system/" + INSTALLER.LABEL]:
+                    system_loaded = False
+                    return subprocess.CompletedProcess(cmd, 0)
+                if "bootstrap" in cmd and "system" in cmd:
+                    raise subprocess.CalledProcessError(9, cmd)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with patch.multiple(
+                INSTALLER,
+                USER_DIR=home,
+                CONFIG=config,
+                STATE=state,
+                COMMANDS=commands,
+                SYSTEM_LAUNCH_DIR=system_daemons,
+            ), patch.object(INSTALLER.subprocess, "run", side_effect=fail_copy_and_restore), \
+                    patch.object(INSTALLER.subprocess, "check_output", side_effect=fake_check_output), \
+                    patch.object(INSTALLER.os, "geteuid", return_value=501), \
+                    patch.object(sys, "argv", ["install.py"]), \
+                    patch.object(sys, "platform", "darwin"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, "rollback") as ctx:
+                    INSTALLER.main()
+                self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
 
     def test_hubctl_service_commands_target_system_daemon_and_prefer_homebrew_tailscale(self):
         """[control:boot-hubctl-lifecycle]"""

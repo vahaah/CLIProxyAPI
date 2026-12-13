@@ -222,15 +222,13 @@ def staged_system_daemon_plist(state_dir=None):
     return staged if data is not None else None
 
 
-def install_staged_system_plist(staged_plist, system_launch_dir=None, label=LABEL):
-    sys_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
-    dest = sys_dir / (label + ".plist")
-    payload = Path(staged_plist).read_bytes()
+def write_system_plist_bytes(dest, payload):
+    dest = Path(dest)
     if os.geteuid() == 0:
         dest.parent.mkdir(parents=True, exist_ok=True)
         write_private_bytes(dest, payload, mode=0o644)
         os.chown(dest, 0, 0)
-        return dest
+        return
     fd, temporary = tempfile.mkstemp(prefix=".mini-hub-daemon-", suffix=".plist")
     try:
         os.fchmod(fd, 0o644)
@@ -240,6 +238,12 @@ def install_staged_system_plist(staged_plist, system_launch_dir=None, label=LABE
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def install_staged_system_plist(staged_plist, system_launch_dir=None, label=LABEL):
+    sys_dir = SYSTEM_LAUNCH_DIR if system_launch_dir is None else Path(system_launch_dir)
+    dest = sys_dir / (label + ".plist")
+    write_system_plist_bytes(dest, Path(staged_plist).read_bytes())
     return dest
 
 
@@ -324,6 +328,29 @@ def handoff_lock(state_dir):
         os.close(fd)
 
 
+def restore_previous_system_daemon(cause, plist_path, previous_bytes):
+    try:
+        system_loaded = is_service_loaded("system/" + LABEL, "system")
+    except (OSError, subprocess.CalledProcessError) as probe_error:
+        raise RuntimeError(
+            f"Incomplete rollback: cannot verify absence of system/{LABEL} ({probe_error}) after update error ({cause})"
+        ) from cause
+    if system_loaded:
+        raise RuntimeError(
+            f"Incomplete rollback: system/{LABEL} is still loaded after update error ({cause})"
+        ) from cause
+    try:
+        current_bytes = Path(plist_path).read_bytes() if path_exists_strict(plist_path) else None
+        if current_bytes != previous_bytes:
+            write_system_plist_bytes(plist_path, previous_bytes)
+        subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
+        subprocess.run(launchctl_command(["bootstrap", "system", str(plist_path)], "system"), check=True)
+    except (OSError, subprocess.CalledProcessError) as restore_error:
+        raise RuntimeError(
+            f"Incomplete rollback: failed to restore system/{LABEL} ({restore_error}) after update error ({cause})"
+        ) from cause
+
+
 def rollback_system_handoff(
     cause,
     plist_path,
@@ -334,8 +361,12 @@ def rollback_system_handoff(
     stopped_user,
     remove_plist,
     domain=None,
+    stopped_system=False,
+    previous_system_bytes=None,
 ):
     if existed_before:
+        if stopped_system:
+            restore_previous_system_daemon(cause, plist_path, previous_system_bytes)
         return
     try:
         system_loaded = is_service_loaded("system/" + LABEL, "system")
@@ -1464,6 +1495,8 @@ def main():
                     stopped_user = stop_user_agent(LABEL, domain=domain)
                     existed_before = prepared_daemon is not None
                     target_daemon = prepared_daemon if prepared_daemon is not None else (SYSTEM_LAUNCH_DIR / (LABEL + ".plist"))
+                    previous_system_bytes = target_daemon.read_bytes() if existed_before else None
+                    stopped_system = False
                     gui_target = domain + "/" + LABEL
                     gui_state = "absent"
                     try:
@@ -1478,6 +1511,7 @@ def main():
                                 subprocess.run(launchctl_command(["bootout", "system/" + LABEL], "system"), check=True)
                                 if is_service_loaded("system/" + LABEL, "system"):
                                     raise RuntimeError(f"System service system/{LABEL} remained active before staged update")
+                                stopped_system = True
                             prepared_daemon = install_staged_system_plist(staged_daemon)
                     except (OSError, RuntimeError, subprocess.CalledProcessError) as write_error:
                         rollback_system_handoff(
@@ -1489,6 +1523,8 @@ def main():
                             stopped_user=stopped_user and gui_state == "absent",
                             remove_plist=False,
                             domain=domain,
+                            stopped_system=stopped_system,
+                            previous_system_bytes=previous_system_bytes,
                         )
                         raise
                     prepared_daemon = target_daemon
@@ -1508,6 +1544,8 @@ def main():
                             stopped_user=stopped_user,
                             remove_plist=True,
                             domain=domain,
+                            stopped_system=stopped_system,
+                            previous_system_bytes=previous_system_bytes,
                         )
                         raise
                     if path_exists_strict(backup_plist):
@@ -1520,17 +1558,25 @@ def main():
                     gui_target = gui_domain + "/" + LABEL
                     if stop_user_agent(LABEL, domain=gui_domain) and is_service_loaded(gui_target, gui_domain):
                         raise RuntimeError(f"GUI service {gui_target} remained active before system start")
+                    previous_system_bytes = plist_path.read_bytes()
+                    stopped_system = False
                     system_loaded = is_service_loaded("system/" + LABEL, "system")
-                    if staged_daemon is not None and load_plist_dict(plist_path) != load_plist_dict(staged_daemon):
-                        if system_loaded:
-                            subprocess.run(launchctl_command(["bootout", "system/" + LABEL], "system"), check=True)
-                            if is_service_loaded("system/" + LABEL, "system"):
-                                raise RuntimeError(f"System service system/{LABEL} remained active before staged update")
-                            system_loaded = False
-                        install_staged_system_plist(staged_daemon)
-                    if not system_loaded:
-                        subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
-                        subprocess.run(launchctl_command(["bootstrap", "system", str(plist_path)], "system"), check=True)
+                    try:
+                        if staged_daemon is not None and load_plist_dict(plist_path) != load_plist_dict(staged_daemon):
+                            if system_loaded:
+                                subprocess.run(launchctl_command(["bootout", "system/" + LABEL], "system"), check=True)
+                                if is_service_loaded("system/" + LABEL, "system"):
+                                    raise RuntimeError(f"System service system/{LABEL} remained active before staged update")
+                                stopped_system = True
+                                system_loaded = False
+                            install_staged_system_plist(staged_daemon)
+                        if not system_loaded:
+                            subprocess.run(launchctl_command(["enable", "system/" + LABEL], "system"), check=True)
+                            subprocess.run(launchctl_command(["bootstrap", "system", str(plist_path)], "system"), check=True)
+                    except (OSError, RuntimeError, subprocess.CalledProcessError) as update_error:
+                        if stopped_system:
+                            restore_previous_system_daemon(update_error, plist_path, previous_system_bytes)
+                        raise
                     if path_exists_strict(backup_plist):
                         backup_plist.unlink()
                     if staged_daemon is not None and path_exists_strict(staged_daemon):
