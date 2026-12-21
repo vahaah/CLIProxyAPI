@@ -11,6 +11,7 @@ import (
 func TestProxyPoolSettingsAndConcurrentBuild(t *testing.T) {
 	ResetProxyTransports()
 	t.Cleanup(ResetProxyTransports)
+	// Writing the block without any field is the opt-in and must fall back to defaults.
 	auth := poolAuth("defaults", poolBlock())
 	cfg := testConfig()
 	tr := pooledProxyTransport("direct", cfg, auth)

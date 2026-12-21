@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "change": "Merge stable upstream v8.1.35 into the Mini hub fork",
+  "base": "a12ca530ae4fa4776e2640b4bf9bd0b32b477f89",
+  "scope": [
+    {"path": "**", "obligation": "SYNC-1", "modelRefs": ["Build", "Reject", "Install", "Restart"]}
+  ],
+  "domain": {
+    "context": "Mini hub installation",
+    "glossary": "formal/CONTEXT.md",
+    "aggregate": {"path": "scripts/mini-hub/install.py", "symbol": "main"},
+    "terms": ["HubInstallation", "ReleaseCandidate", "PrivateState"],
+    "invariants": [
+      {"name": "An update keeps the server configuration and the credentials", "modelRef": "PrivateStatePreserved"},
+      {"name": "A replaced binary keeps the old binary as the previous binary", "modelRef": "RollbackAvailable"},
+      {"name": "A rejected build keeps the installed binary", "modelRef": "RejectedBuildPreserved"},
+      {"name": "The service runs the new binary only after installation", "modelRef": "ActivationOrdered"}
+    ],
+    "adrs": [{"file": "docs/adr/0001-hub-updates-preserve-private-state.md", "decision": "D1"}],
+    "controls": {"matrix": "formal/upstream-sync-matrix.json", "criteria": ["SYNC-1"]}
+  },
+  "category": {
+    "carrier": {
+      "kind": "artifact",
+      "contract": "The fork merges stable upstream v8.1.35 with upstream as the first parent and keeps the soonest-reset-first selector, the HTTP drain before Home teardown, the boot daemons and private state. The installer main builds a .new binary before it saves the previous binary and replaces the installed binary, and a failed build changes nothing."
+    },
+    "objects": [
+      {"name": "ReleaseCandidate", "link": {"path": "sdk/cliproxy/auth/selector_reset.go", "symbol": "SoonestResetSelector"}},
+      {"name": "HubInstallation", "link": {"path": "scripts/mini-hub/install.py", "symbol": "main"}}
+    ],
+    "arrows": [
+      {
+        "name": "main",
+        "from": "ReleaseCandidate",
+        "to": "HubInstallation",
+        "link": {"path": "scripts/mini-hub/install.py", "symbol": "main"},
+        "effects": ["fs-read", "fs-write", "spawn"]
+      }
+    ],
+    "composites": [],
+    "equality": "Compare the installed binary bytes, the previous binary bytes and the private state bytes, as formal/check_upstream_sync.py does. An unchanged installation is the identity observation.",
+    "laws": [
+      {"law": "id-left", "status": "not_applicable", "reason": "One artifact arrow with no declared composite."},
+      {"law": "id-right", "status": "not_applicable", "reason": "One artifact arrow with no declared composite."},
+      {"law": "assoc", "status": "not_applicable", "reason": "No reassociation of file or process effects is claimed."},
+      {"law": "functor-id", "status": "not_applicable", "reason": "No functor is claimed."},
+      {"law": "functor-comp", "status": "not_applicable", "reason": "No functor is claimed."},
+      {"law": "monad-left", "status": "not_applicable", "reason": "An artifact transformation has no monad contract."},
+      {"law": "monad-right", "status": "not_applicable", "reason": "An artifact transformation has no monad contract."},
+      {"law": "monad-assoc", "status": "not_applicable", "reason": "An artifact transformation has no monad contract."}
+    ],
+    "typedWitness": "formal/check_upstream_sync.py"
+  },
+  "abstraction": {
+    "hides": "The Go build environment, the version stamp, the staged .new binary, the .previous backup and the launchd domain of the restart.",
+    "callersKnow": [
+      "Run install.py from a checkout that already merges a stable upstream release into mini-hub.",
+      "A failed build leaves the installed binary, the previous binary and the private state unchanged."
+    ],
+    "deletionTest": "Without main, each update replaces the binary by hand and can lose the previous binary or overwrite the private configuration.",
+    "alternatives": [
+      {"name": "Install the official upstream release binary", "rejectedBecause": "Official binaries omit the soonest-reset-first selector that the hub configuration selects."},
+      {"name": "Rebase mini-hub onto each upstream release", "rejectedBecause": "A rebase rewrites the pushed mini-hub history, and the fork rules forbid a force-push to a shared branch."}
+    ],
+    "relation": [
+      {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "main"}, "modelAction": "Build"},
+      {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "main"}, "modelAction": "Reject"},
+      {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "main"}, "modelAction": "Install"},
+      {"concrete": {"path": "scripts/mini-hub/install.py", "symbol": "main"}, "modelAction": "Restart"}
+    ],
+    "omitted": [
+      "The TLA+ model does not prove the Go merge. go test ./..., go vet, the translator guard, the Solaris build and the targeted regression tests check the merged code.",
+      "The soonest-reset-first parser fix is checked by TestSoonestResetRoutingConfiguration and TestCheckConfigSupportsAllRoutingStrategyAliases, not by formal/QuotaRouting.tla.",
+      "Crash durability, provider behavior and the live restart of the hub are outside the model."
+    ]
+  },
+  "model": {
+    "module": "formal/UpstreamSync.tla",
+    "config": "formal/UpstreamSync.cfg",
+    "dependencies": [],
+    "bounds": ["One existing installation and one updater across a successful or rejected build, binary replacement and restart."],
+    "fairness": [],
+    "invariants": ["PrivateStatePreserved", "RollbackAvailable", "RejectedBuildPreserved", "ActivationOrdered"],
+    "properties": []
+  },
+  "negative": [
+    {
+      "file": "formal/UpstreamSync.tla",
+      "action": "Install",
+      "original": "previous' = binary",
+      "replacement": "previous' = \"none\"",
+      "defect": "An update replaces the binary and does not save the old binary, so no rollback is available.",
+      "expect": {"kind": "invariant", "name": "RollbackAvailable"}
+    },
+    {
+      "file": "formal/UpstreamSync.tla",
+      "action": "Install",
+      "original": "configuration' = configuration",
+      "replacement": "configuration' = \"template\"",
+      "defect": "An update writes the template over the existing server configuration.",
+      "expect": {"kind": "invariant", "name": "PrivateStatePreserved"}
+    }
+  ],
+  "limits": [
+    "The model covers the installer contract for this release candidate. Go tests, go vet and the translator guard cover the merge.",
+    "The legacy /v0 PATCH auth-files/fields route now rejects nested model_aliases keys, as upstream v8.1.35 does. Fork commit f2b84ca87 is dropped."
+  ]
+}

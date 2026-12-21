@@ -21,7 +21,7 @@ type responsesToolDeclaration struct {
 	namespace string
 	custom    bool
 	shell     bool
-	search    bool
+	search    bool // client tool_search, bridged as a function
 }
 
 // walkResponsesToolDeclarations visits the tool declarations of a Responses
@@ -102,6 +102,8 @@ func walkResponsesToolDeclarations(root ojson.Result, visit func(responsesToolDe
 			case "additional_tools":
 				scan(item.Get("tools"))
 			case util.ResponsesToolSearchOutputType:
+				// Tools loaded by a client tool search stay declared on every
+				// later request, so the model can call them.
 				if util.IsResponsesClientToolSearchItem(item) {
 					scan(item.Get("tools"))
 				}
@@ -110,6 +112,8 @@ func walkResponsesToolDeclarations(root ojson.Result, visit func(responsesToolDe
 		})
 	}
 
+	// Reserve user identities before assigning the synthetic shell and
+	// tool_search names.
 	reserved := make(map[string]bool)
 	for _, d := range declarations {
 		if !d.shell && !d.search {
@@ -265,12 +269,11 @@ func convertResponsesCustomToolToOpenAIChat(tool ojson.Result, overrideName stri
 	}
 	chatToolDoc := ojson.NewDocString(`{"type":"function","function":{"name":"","description":"","parameters":{"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}}}`)
 	_ = chatToolDoc.Set("function.name", name)
-	if description := responsesToolDescription(tool); description != "" {
-		_ = chatToolDoc.Set("function.description", description)
-	}
 	if applypatch.IsCustomTool(tool) {
 		_ = chatToolDoc.Set("function.description", applypatch.Description(tool))
 		_ = chatToolDoc.SetRawBytes("function.parameters", applypatch.Parameters())
+	} else if description := util.ResponsesCustomToolDescription(tool); description != "" {
+		_ = chatToolDoc.Set("function.description", description)
 	}
 	return chatToolDoc.Bytes(), true
 }

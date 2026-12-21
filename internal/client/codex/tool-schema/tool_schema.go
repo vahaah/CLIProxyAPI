@@ -14,10 +14,13 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	log "github.com/sirupsen/logrus"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 )
 
 const (
+	// codexComplexUnionBranchThreshold is the minimum number of union branches (oneOf / anyOf)
+	// required before considering a pure constant union eligible for semantic enum normalization.
 	codexComplexUnionBranchThreshold = 8
 )
 
@@ -30,8 +33,9 @@ var codexNumericBoundKeywords = [...]string{
 	"exclusiveMaximum",
 }
 
-// IsCodexUserAgent reports whether headers contain a User-Agent indicating a Codex client.
-func IsCodexUserAgent(headers http.Header) bool {
+// IsCodexUserAgent reports whether headers contain a User-Agent indicating a Codex client,
+// matching both the built-in Codex identifier and any configured extra User-Agents.
+func IsCodexUserAgent(headers http.Header, extraUserAgents ...string) bool {
 	if headers == nil {
 		return false
 	}
@@ -39,7 +43,10 @@ func IsCodexUserAgent(headers http.Header) bool {
 	if ua == "" {
 		return false
 	}
-	return strings.Contains(strings.ToLower(ua), "codex")
+	if strings.Contains(strings.ToLower(ua), "codex") {
+		return true
+	}
+	return config.MatchCodexExtraUserAgent(ua, extraUserAgents)
 }
 
 func headerValueCaseInsensitive(headers http.Header, name string) string {
@@ -191,6 +198,8 @@ type CodexToolIntegerNormalizationOptions struct {
 	// OnChange is invoked with each concrete parameter type path and its previous
 	// raw JSON value right after that path is normalized.
 	OnChange func(typePath, previousRaw string)
+	// ExtraUserAgents extends built-in Codex client User-Agent detection.
+	ExtraUserAgents []string
 }
 
 func normalizeCodexToolFieldTypesDoc(doc *ojson.Doc, paramsPath string, params ojson.Result, targetFields map[string]struct{}, opts CodexToolIntegerNormalizationOptions) bool {
@@ -255,12 +264,12 @@ func normalizeCodexToolFieldTypesDoc(doc *ojson.Doc, paramsPath string, params o
 // NormalizeCodexToolIntegerTypes normalizes specified tool parameter declarations
 // from number to integer for Codex clients across supported tool formats (OpenAI,
 // Claude input_schema, Gemini function_declarations, and namespace tools).
-func NormalizeCodexToolIntegerTypes(body []byte, headers http.Header) []byte {
-	if len(body) == 0 || !IsCodexUserAgent(headers) {
+func NormalizeCodexToolIntegerTypes(body []byte, headers http.Header, extraUserAgents ...string) []byte {
+	if len(body) == 0 || !IsCodexUserAgent(headers, extraUserAgents...) {
 		return body
 	}
 	doc := ojson.NewDoc(body)
-	if !NormalizeCodexToolIntegerTypesDoc(doc, headers) {
+	if !NormalizeCodexToolIntegerTypesDoc(doc, headers, extraUserAgents...) {
 		return body
 	}
 	return doc.Bytes()
@@ -268,14 +277,16 @@ func NormalizeCodexToolIntegerTypes(body []byte, headers http.Header) []byte {
 
 // NormalizeCodexToolIntegerTypesDoc normalizes specified tool parameter declarations
 // from number to integer for Codex clients directly on doc in place.
-func NormalizeCodexToolIntegerTypesDoc(doc *ojson.Doc, headers http.Header) bool {
-	return NormalizeCodexToolIntegerTypesDocWithOptions(doc, headers, CodexToolIntegerNormalizationOptions{})
+func NormalizeCodexToolIntegerTypesDoc(doc *ojson.Doc, headers http.Header, extraUserAgents ...string) bool {
+	return NormalizeCodexToolIntegerTypesDocWithOptions(doc, headers, CodexToolIntegerNormalizationOptions{
+		ExtraUserAgents: extraUserAgents,
+	})
 }
 
 // NormalizeCodexToolIntegerTypesDocWithOptions normalizes specified tool parameter
 // declarations from number to integer on doc in place using opts.
 func NormalizeCodexToolIntegerTypesDocWithOptions(doc *ojson.Doc, headers http.Header, opts CodexToolIntegerNormalizationOptions) bool {
-	if doc == nil || doc.Len() == 0 || !IsCodexUserAgent(headers) {
+	if doc == nil || doc.Len() == 0 || !IsCodexUserAgent(headers, opts.ExtraUserAgents...) {
 		return false
 	}
 
@@ -454,6 +465,7 @@ func NormalizeSingleCodexTool(tool ojson.Result) ([]byte, bool) {
 
 func normalizeCodexToolDoc(doc *ojson.Doc, tool ojson.Result, toolPath string) bool {
 	toolType := tool.Get("type").String()
+	// Handle namespace tools (e.g. multi-agent nested tools)
 	if toolType == "namespace" {
 		nestedPath := "tools"
 		if toolPath != "" {
@@ -640,6 +652,7 @@ func stripIncompatiblePatterns(v any) bool {
 			changed = true
 		}
 
+		// Inspect regex keys under patternProperties
 		if patternProps, ok := schema["patternProperties"].(map[string]any); ok {
 			for patternKey, subSchema := range patternProps {
 				if util.HasUnsupportedUnicodePropertyEscape(patternKey) {
@@ -697,6 +710,7 @@ func normalizeCodexPropertySchemaDoc(doc *ojson.Doc, propPath string, prop ojson
 
 	hasOneOf := prop.Get("oneOf").Exists()
 	hasAnyOf := prop.Get("anyOf").Exists()
+	// If both oneOf and anyOf are present on the same property, leave untouched to preserve compound constraints
 	if hasOneOf && hasAnyOf {
 		return false
 	}
@@ -737,6 +751,7 @@ func normalizeCodexPropertySchemaDoc(doc *ojson.Doc, propPath string, prop ojson
 		constRawValues = append(constRawValues, rawJSON)
 	}
 
+	// Only transform if every branch is proven to be a pure, unique const definition
 	if !pureConsts || len(constRawValues) == 0 {
 		return false
 	}
@@ -751,12 +766,14 @@ func normalizeCodexPropertySchemaDoc(doc *ojson.Doc, propPath string, prop ojson
 			}
 			existingEnumKeys = append(existingEnumKeys, key)
 		}
+		// Only remove the redundant union if existing enum is proven semantically identical
 		if equalCanonicalSets(existingEnumKeys, constSemanticKeys) {
 			return doc.Delete(propPath+"."+unionName) == nil
 		}
 		return false
 	}
 
+	// Migrate the pure const union to an enum using raw JSON tokens to avoid any numeric precision loss
 	rawEnumJSON := "[" + strings.Join(constRawValues, ",") + "]"
 	if errEnum := doc.SetRaw(propPath+".enum", rawEnumJSON); errEnum != nil {
 		return false
@@ -775,6 +792,7 @@ func isPureConstBranch(branch ojson.Result) (canonicalKey string, rawJSON string
 	if !constVal.Exists() {
 		return "", "", false
 	}
+	// Verify no other schema validation constraints exist in this branch
 	valid := true
 	branch.ForEach(func(k, _ ojson.Result) bool {
 		key := k.String()
@@ -832,6 +850,9 @@ func equalCanonicalSets(a []string, b []string) bool {
 	return len(setA) == len(a)
 }
 
+// escapeCodexSjsonKey escapes dots, colons, and backslashes in property keys so that sjson treats
+// keys containing dots (e.g. "my.field") or colons (e.g. ":action") as a single literal key rather
+// than nested paths or control syntax.
 func escapeCodexSjsonKey(key string) string {
 	key = strings.ReplaceAll(key, `\`, `\\`)
 	key = strings.ReplaceAll(key, `.`, `\.`)

@@ -120,6 +120,36 @@ func refreshGrantKey(clientID, token string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(clientID+"\x00"+token)))
 }
 
+// LegacyOuterGrantClaim returns only metadata fences tied to this exact grant.
+func LegacyOuterGrantClaim(metadata map[string]any) string {
+	token, _ := metadata["refresh_token"].(string)
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return ""
+	}
+	outcomes, _ := metadata["codex_refresh_outcomes"].(map[string]any)
+	outer, _ := outcomes["outer"].(map[string]any)
+	key, _ := outer["grant_sha256"].(string)
+	stage, _ := outer["stage"].(string)
+	if stage != "" && key == refreshGrantKey(ClientID, token) {
+		return key
+	}
+	return ""
+}
+
+// PreserveLegacyClaim reserves an ambiguous historic grant while preserving any completed receipt.
+func (o *CodexAuth) PreserveLegacyClaim(ctx context.Context, metadata map[string]any) error {
+	key := LegacyOuterGrantClaim(metadata)
+	if key == "" {
+		return nil
+	}
+	_, err := o.journal(ctx).RefreshClaim(ctx, key)
+	if err != nil {
+		return &RefreshOutcomeUnknownError{Stage: "legacy-claim", Cause: err}
+	}
+	return nil
+}
+
 func (o *CodexAuth) journal(ctx context.Context) RefreshJournal {
 	if journal, ok := ctx.Value(refreshJournalContextKey{}).(RefreshJournal); ok && journal != nil {
 		return journal
@@ -130,6 +160,8 @@ func (o *CodexAuth) journal(ctx context.Context) RefreshJournal {
 	return &processRefreshJournal
 }
 
+// journalRefresh returns a saved successful receipt to late callers. An incomplete
+// claim is deliberately not reclaimed, even after a crash or a storage timeout.
 func journalRefresh[T any](ctx context.Context, journal RefreshJournal, clientID, grant string, run func() (T, error), decode func(ojson.Result) (T, error)) (T, error) {
 	var zero T
 	key := refreshGrantKey(clientID, grant)
@@ -208,6 +240,8 @@ func journalRefresh[T any](ctx context.Context, journal RefreshJournal, clientID
 	if errSet != nil {
 		return zero, &RefreshOutcomeUnknownError{Stage: "receipt-encode", Cause: errSet}
 	}
+	// Use an independent acquisition context for the receipt, just as for the
+	// exchange itself. Caller cancellation must not discard a successful rotation.
 	if errComplete := journal.RefreshComplete(completeCtx, key, doc.Bytes()); errComplete != nil {
 		return zero, errors.Join(errRun, &RefreshOutcomeUnknownError{Stage: "receipt-write", Cause: errComplete})
 	}
@@ -268,6 +302,8 @@ func refreshRejectionCode(err error) string {
 	return "401 unauthorized"
 }
 
+// Direct SDK callers without a configured store still cannot replay an unresolved
+// grant in this process. Server and utility callers attach a durable journal.
 type memoryRefreshJournal struct {
 	mu       sync.Mutex
 	receipts map[string][]byte

@@ -164,6 +164,8 @@ func (h *Host) interceptRequest(ctx context.Context, req pluginapi.RequestInterc
 					}
 				}
 			}
+			// When a plugin opts into raw body patching for this phase without also requesting
+			// metadata-only request interception (omit_body), skip the legacy full-body RPC call.
 			if interceptor == nil || !requestInterceptorOmitsBody(record, beforeAuth) {
 				continue
 			}
@@ -223,7 +225,7 @@ func (h *Host) interceptRequest(ctx context.Context, req pluginapi.RequestInterc
 				}
 				current.StatusCode = resp.StatusCode
 				current.ResponseHeaders = cloneHeader(resp.ResponseHeaders)
-				current.ResponseBody = bytes.Clone(resp.ResponseBody)
+				current.ResponseBody = adapterBody(resp.ResponseBody, interceptor)
 				break
 			}
 		}
@@ -287,7 +289,7 @@ func (h *Host) ObserveWebSocketResponseEventExcept(ctx context.Context, event pl
 			continue
 		}
 		next := event
-		next.Payload = bytes.Clone(event.Payload)
+		next.Payload = adapterBody(event.Payload, observer)
 		next.Metadata = cloneInterceptorMetadata(event.Metadata)
 		h.callWebSocketResponseObserver(ctx, record, observer, next)
 	}

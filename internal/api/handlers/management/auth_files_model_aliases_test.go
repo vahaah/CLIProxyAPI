@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -38,36 +40,10 @@ func newModelAliasesPatchTestHandler(t *testing.T) (*Handler, *coreauth.Manager,
 func patchModelAliasesFields(h *Handler, fields string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
-	c.Set(ConfigV8ContextKey, true)
 	c.Request = httptest.NewRequest(http.MethodPatch, "/v8/management/credentials/fields", strings.NewReader(`{"name":"credential.json",`+fields+`}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 	h.PatchAuthFileFields(c)
 	return rec
-}
-
-func TestLegacyPatchAuthFileFieldsKeepsGenericModelAliasMetadata(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	h, manager, record := newModelAliasesPatchTestHandler(t)
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/auth-files/fields",
-		strings.NewReader("{\"name\":\"credential.json\",\"model_aliases.local\":\"custom-value\"}"))
-	c.Request.Header.Set("Content-Type", "application/json")
-	h.PatchAuthFileFields(c)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
-	}
-	got, ok := manager.GetByID(record.ID)
-	if !ok {
-		t.Fatal("updated credential missing")
-	}
-	want := map[string]any{"local": "custom-value"}
-	if !reflect.DeepEqual(got.Metadata["model_aliases"], want) {
-		t.Fatalf("model_aliases metadata = %#v, want %#v", got.Metadata["model_aliases"], want)
-	}
-	if got.Attributes["model_aliases"] != record.Attributes["model_aliases"] {
-		t.Fatalf("model_aliases attribute = %q, want %q", got.Attributes["model_aliases"], record.Attributes["model_aliases"])
-	}
 }
 
 func TestPatchAuthFileFieldsModelAliasesRuntime(t *testing.T) {
@@ -207,6 +183,8 @@ func TestPatchAuthFileFieldsRejectsInvalidModelAliases(t *testing.T) {
 		`"model_aliases":{}`,
 		`"model_aliases":["bad"]`,
 		`"model_aliases":[null]`,
+		`"model_aliases":[{"name":"upstream","alias":"public","force-mapping":"true"}]`,
+		`"model-aliases":[{"name":"valid","alias":"first"},{"name":"bad","alias":"second","fork":1}]`,
 		`"model_aliases.0":"bad"`,
 		`"model-aliases":123`,
 	} {
@@ -227,5 +205,32 @@ func TestPatchAuthFileFieldsRejectsInvalidModelAliases(t *testing.T) {
 				t.Fatalf("model_aliases attribute mutated on error: got %q want %q", after.Attributes["model_aliases"], beforeAttr)
 			}
 		})
+	}
+}
+
+func TestUploadAuthFileV8RejectsInvalidModelAliasesBeforeReplacement(t *testing.T) {
+	dir := t.TempDir()
+	manager := coreauth.NewManager(nil, nil, nil)
+	router := newV8AndV0AuthRouter(NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: dir}, manager))
+	const name = "aliases.json"
+	const original = `{"type":"claude","model_aliases":[{"name":"upstream","alias":"public","force-mapping":true}]}`
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		body      string
+		multipart bool
+	}{
+		{`{"type":"claude","model_aliases":{"name":"upstream","alias":"public"}}`, false},
+		{`{"type":"claude","model-aliases":[{"name":"upstream","alias":"public","force-mapping":"true"}]}`, true},
+	} {
+		rec := performUploadRequest(t, router, "/v8/management/credentials", tc.multipart, map[string]string{name: tc.body}, []string{name})
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "model_aliases") {
+			t.Errorf("upload status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != original || len(manager.List()) != 0 {
+			t.Fatalf("rejected upload changed file or runtime, read error = %v", err)
+		}
 	}
 }

@@ -88,7 +88,14 @@ func (e *MetaExecutor) prepareResponsesRequest(ctx context.Context, auth *clipro
 	baseURL, _ := metaCreds(auth)
 	sanitizeOpenAIResponsesReasoningEncryptedContentForMetaBaseURLDoc(ctx, "meta executor", doc, baseURL)
 	helps.SanitizeMetaWebSearchToolsDoc(doc)
-	helps.NormalizeCodexToolIntegerTypesDoc(doc, opts.Headers)
+	if errInline := helps.InlineMetaToolRefsDoc(doc); errInline != nil {
+		return nil, errInline
+	}
+	var extraCodexUAs []string
+	if e.cfg != nil {
+		extraCodexUAs = e.cfg.Client.Codex.ExtraUserAgents
+	}
+	helps.NormalizeCodexToolIntegerTypesDoc(doc, opts.Headers, extraCodexUAs...)
 	helps.EnsureMetaMuseToolNamespaceDoc(doc)
 
 	helps.ApplyPayloadConfigWithRequestDoc(e.cfg, baseModel, e.Identifier(), from.String(), "", doc, originalTranslated, requestedModel, requestPath, opts.Headers)
@@ -441,6 +448,10 @@ func (e *MetaExecutor) recordMetaRequest(ctx context.Context, auth *cliproxyauth
 	})
 }
 
+// applyMetaClientIdentity stamps the headers Muse Code 1.4.14 sends on
+// /v1/responses. Tool-bearing subscription requests also need the canonical
+// tool namespace. Session ids are a fresh UUID-7 per request so
+// proxy traffic does not reuse one Muse session across unrelated clients.
 func applyMetaClientIdentity(req *http.Request) {
 	if req == nil {
 		return

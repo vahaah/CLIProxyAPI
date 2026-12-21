@@ -1,3 +1,9 @@
+// Package openai provides utilities to translate OpenAI Chat Completions
+// request JSON into OpenAI Responses API request JSON using gjson/ojson.
+// It supports tools, multimodal text/image inputs, and Structured Outputs.
+// The package handles the conversion of OpenAI API requests into the format
+// expected by the OpenAI Responses API, including proper mapping of messages,
+// tools, and generation parameters.
 package chat_completions
 
 import (
@@ -33,11 +39,13 @@ func ConvertOpenAIRequestToResponses(modelName string, inputRawJSON []byte, stre
 	return convertOpenAIRequestToResponses(modelName, inputRawJSON, stream, false)
 }
 
-// convertOpenAIRequestToResponses also reports a file or audio part Responses cannot
-// receive when it leaves a user turn with nothing to send.
+// convertOpenAIRequestToResponses also rejects unsupported video_url parts in
+// user turns (even alongside sendable text) and reports a file or audio part
+// Responses cannot receive when it leaves a user turn with nothing to send.
 func convertOpenAIRequestToResponses(modelName string, inputRawJSON []byte, stream, codex bool) ([]byte, error) {
 	rawJSON := inputRawJSON
 	var drops translatorcommon.UserTurnDrops
+	var unsupportedPartErr error
 	root := util.ParseGJSONBytesNoCopy(rawJSON)
 	tools := root.Get("tools")
 	toolResults := tools.Array()
@@ -344,11 +352,18 @@ func convertOpenAIRequestToResponses(modelName string, inputRawJSON []byte, stre
 									drops.Drop(t)
 								}
 							}
+						case "video_url":
+							if role == "user" && unsupportedPartErr == nil {
+								unsupportedPartErr = &translatorcommon.UnsupportedPartError{Type: t}
+							}
 						}
 					}
 				}
 				if role == "user" {
 					drops.EndTurn(turnSendable)
+					if unsupportedPartErr == nil {
+						unsupportedPartErr = drops.Err()
+					}
 				}
 
 				// Don't emit empty assistant messages when only tool_calls
@@ -612,6 +627,9 @@ func convertOpenAIRequestToResponses(modelName string, inputRawJSON []byte, stre
 	if codex {
 		_ = outDoc.Set("store", false)
 	}
+	if unsupportedPartErr != nil {
+		return outDoc.Bytes(), unsupportedPartErr
+	}
 	return outDoc.Bytes(), drops.Err()
 }
 
@@ -779,6 +797,7 @@ func shortenNameIfNeeded(name string) string {
 	return sanitized[:limit]
 }
 
+// customToolDefinition accepts both Chat Completions and Responses declarations.
 func customToolDefinition(tool ojson.Result) ojson.Result {
 	if custom := tool.Get("custom"); custom.IsObject() {
 		return custom

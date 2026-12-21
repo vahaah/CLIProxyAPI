@@ -3,6 +3,7 @@ package pluginhost
 import (
 	"bytes"
 	"context"
+
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -12,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/pluginwire"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
@@ -985,6 +988,11 @@ func (h *Host) hasResponseTranslator() bool {
 	return false
 }
 
+// hasResponseTranslationHooks reports whether any active plugin can rewrite a
+// streaming response through the translator registry hooks (before/after
+// normalizers or a response translator). When none exists, a same-format
+// stream without a registered native translator is forwarded unchanged instead
+// of entering TranslateStream only to fall back to the original payload.
 func (h *Host) hasResponseTranslationHooks() bool {
 	if h == nil {
 		return false
@@ -1010,7 +1018,7 @@ func executorNativeStreamResponseTranslatorExists(from, to sdktranslator.Format)
 
 func (a *executorAdapter) translateExecutorResponse(ctx context.Context, prepared preparedExecutorCall, payload []byte, stream bool, param *any) []byte {
 	if prepared.requestedFormat == "" || prepared.outputFormat == prepared.requestedFormat {
-		out := bytes.Clone(payload)
+		out := adapterBody(payload, a.executor)
 		if prepared.requestedFormat == sdktranslator.FormatOpenAIResponse {
 			out = helps.EnsureResponsesUsageDetails(out)
 		}
@@ -1038,6 +1046,22 @@ func (a *executorAdapter) translateExecutorResponse(ctx context.Context, prepare
 }
 
 func (a *executorAdapter) translateExecutorStreamChunks(ctx context.Context, prepared preparedExecutorCall, in <-chan pluginapi.ExecutorStreamChunk) <-chan pluginapi.ExecutorStreamChunk {
+	// Same-format streams still go through stream translation when a registered
+	// same-format translator exists: it normalizes SSE framing (for example
+	// stripping the "data:" prefix and dropping "[DONE]" for chat-completions),
+	// matching what the built-in executors produce. Returning the channel
+	// unchanged for those formats let framed plugin chunks reach handlers that
+	// add their own "data:" prefix, emitting a doubled "data: data:" prefix.
+	// That case first passes through an SSE deframer so input may be split or
+	// coalesced at arbitrary byte boundaries; see deframeExecutorSSEChunks.
+	//
+	// Other same-format streams must not enter TranslateStream unconditionally:
+	// its plugin hooks (response before/after normalizers and, without a native
+	// translator, the plugin response translator) run even when no native
+	// translator exists, so the payload would no longer be forwarded verbatim.
+	// When no such hook capability is installed, those streams keep the
+	// previous untouched behavior; when one is installed, or for every
+	// cross-format stream, translation runs as before.
 	if prepared.requestedFormat == "" {
 		return in
 	}
@@ -1045,6 +1069,8 @@ func (a *executorAdapter) translateExecutorStreamChunks(ctx context.Context, pre
 		return nil
 	}
 	sameFormat := prepared.outputFormat == prepared.requestedFormat
+	// Responses always enters translation so its usage-details normalization
+	// in translateExecutorStreamPayload keeps running for same-format streams.
 	if sameFormat && prepared.requestedFormat != sdktranslator.FormatOpenAIResponse && !sdktranslator.HasStreamResponseTransformer(prepared.outputFormat, prepared.requestedFormat) && !a.host.hasResponseTranslationHooks() {
 		return in
 	}
@@ -1054,8 +1080,11 @@ func (a *executorAdapter) translateExecutorStreamChunks(ctx context.Context, pre
 	if sameFormat && sdktranslator.HasStreamResponseTransformer(prepared.outputFormat, prepared.requestedFormat) {
 		in = deframeExecutorSSEChunks(ctx, in)
 	}
+	attempt, cancelAttempt := context.WithCancel(ctx)
+	ctx = pluginwire.WithAttempt(attempt)
 	out := make(chan pluginapi.ExecutorStreamChunk)
 	go func() {
+		defer cancelAttempt()
 		defer close(out)
 		var param any
 		for {
@@ -1225,7 +1254,7 @@ func (a *executorAdapter) executePreparedWithAttribution(ctx context.Context, au
 		reporter.StartResponseTTFT()
 	}
 
-	pluginReq := buildExecutorRequest(a.host, a.Identifier(), auth, prepared.req, prepared.opts)
+	pluginReq := buildExecutorRequestForCall(a.host, a.Identifier(), auth, prepared.req, prepared.opts, binaryAdapter(a.executor))
 	if auth == nil {
 		if errLocal := a.validateHomeLocalExecutorRequest(ctx, pluginReq); errLocal != nil {
 			return coreexecutor.Response{}, nil, errLocal
@@ -1364,7 +1393,7 @@ func (a *executorAdapter) executeStreamWithAttribution(ctx context.Context, auth
 		reporter.StartResponseTTFT()
 	}
 
-	pluginReq := buildExecutorRequest(a.host, a.Identifier(), auth, prepared.req, prepared.opts)
+	pluginReq := buildExecutorRequestForCall(a.host, a.Identifier(), auth, prepared.req, prepared.opts, binaryAdapter(a.executor))
 	if auth == nil {
 		if errLocal := a.validateHomeLocalExecutorRequest(ctx, pluginReq); errLocal != nil {
 			return nil, nil, errLocal
@@ -1594,7 +1623,7 @@ func (a *executorAdapter) observeAndTranslateExecutorStream(ctx context.Context,
 					return
 				}
 				mapped = coreexecutor.StreamChunk{
-					Payload: bytes.Clone(chunk.Payload),
+					Payload: adapterBody(chunk.Payload, a.executor),
 					Err:     a.homeLocalExecutorError(ctx, chunk.Err),
 				}
 			}
@@ -1740,7 +1769,7 @@ func (a *executorAdapter) CountTokens(ctx context.Context, auth *coreauth.Auth, 
 	if errPrepare != nil {
 		return coreexecutor.Response{}, errPrepare
 	}
-	pluginReq := buildExecutorRequest(a.host, a.Identifier(), auth, prepared.req, prepared.opts)
+	pluginReq := buildExecutorRequestForCall(a.host, a.Identifier(), auth, prepared.req, prepared.opts, binaryAdapter(a.executor))
 	if auth == nil {
 		if errLocal := a.validateHomeLocalExecutorRequest(ctx, pluginReq); errLocal != nil {
 			return coreexecutor.Response{}, errLocal
@@ -1789,15 +1818,18 @@ func (a *executorAdapter) CountTokens(ctx context.Context, auth *coreauth.Auth, 
 }
 
 func pluginExecutorTokenCount(format sdktranslator.Format, payload []byte) (int64, bool) {
-	for _, path := range []string{"choices", "content", "candidates", "output", "response.output"} {
+	for _, path := range []string{"choices", "content", "candidates", "output", "response.output", "steps", "interaction"} {
 		if ojson.GetBytesNoCopy(payload, path).Exists() {
 			return 0, false
 		}
 	}
 	// response.usage.input_tokens is the native Codex count shape.
 	paths := []string{"usage.prompt_tokens", "input_tokens", "response.usage.input_tokens", "totalTokens", "total_tokens"}
-	if format == sdktranslator.FormatGemini {
+	switch format {
+	case sdktranslator.FormatGemini:
 		paths = []string{"totalTokens", "usageMetadata.promptTokenCount", "input_tokens", "total_tokens"}
+	case sdktranslator.FormatInteractions:
+		paths = []string{"totalTokens", "usageMetadata.promptTokenCount", "total_input_tokens", "usage.total_input_tokens", "input_tokens", "usage.input_tokens", "total_tokens", "usage.total_tokens"}
 	}
 	for _, path := range paths {
 		value := ojson.GetBytesNoCopy(payload, path)
@@ -1835,7 +1867,7 @@ func (a *executorAdapter) HttpRequest(ctx context.Context, auth *coreauth.Auth, 
 		Method:       req.Method,
 		URL:          req.URL.String(),
 		Headers:      cloneHeader(req.Header),
-		Body:         bytes.Clone(body),
+		Body:         adapterBody(body, a.executor),
 		StorageJSON:  storageJSONFromAuth(auth),
 		Metadata:     cloneAnyMap(authMetadata(auth)),
 		Attributes:   authAttributes(auth),
@@ -1852,13 +1884,16 @@ func (a *executorAdapter) HttpRequest(ctx context.Context, auth *coreauth.Auth, 
 		StatusCode: status,
 		Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
 		Header:     cloneHeader(pluginResp.Headers),
-		Body:       io.NopCloser(bytes.NewReader(bytes.Clone(pluginResp.Body))),
+		Body:       io.NopCloser(bytes.NewReader(adapterBody(pluginResp.Body, a.executor))),
 		Request:    req,
 	}
 	return resp, nil
 }
 
 func buildExecutorRequest(host *Host, provider string, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) pluginapi.ExecutorRequest {
+	return buildExecutorRequestForCall(host, provider, auth, req, opts, false)
+}
+func buildExecutorRequestForCall(host *Host, provider string, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options, binary bool) pluginapi.ExecutorRequest {
 	return pluginapi.ExecutorRequest{
 		AuthID:          authID(auth),
 		AuthProvider:    authProvider(auth),
@@ -1868,9 +1903,9 @@ func buildExecutorRequest(host *Host, provider string, auth *coreauth.Auth, req 
 		Alt:             opts.Alt,
 		Headers:         cloneHeader(opts.Headers),
 		Query:           cloneValues(opts.Query),
-		OriginalRequest: bytes.Clone(opts.OriginalRequest),
+		OriginalRequest: bodyForCall(opts.OriginalRequest, binary, true),
 		SourceFormat:    opts.SourceFormat.String(),
-		Payload:         bytes.Clone(req.Payload),
+		Payload:         bodyForCall(req.Payload, binary, true),
 		Metadata:        mergeExecutorMetadata(req.Metadata, opts.Metadata),
 		StorageJSON:     storageJSONFromAuth(auth),
 		AuthMetadata:    cloneAnyMap(authMetadata(auth)),
@@ -1900,7 +1935,12 @@ func authAttributes(auth *coreauth.Auth) map[string]string {
 	if auth == nil {
 		return nil
 	}
-	return cloneStringMap(auth.Attributes)
+	attrs := cloneStringMap(auth.Attributes)
+	delete(attrs, coreauth.AttributeConfiguredAccountID)
+	if len(attrs) == 0 {
+		return nil
+	}
+	return attrs
 }
 
 func mergeExecutorMetadata(reqMetadata, optsMetadata map[string]any) map[string]any {
@@ -1970,7 +2010,7 @@ func (a *executorAdapter) mapExecutorStreamChunks(ctx context.Context, in <-chan
 					return
 				}
 				mapped = coreexecutor.StreamChunk{
-					Payload: bytes.Clone(chunk.Payload),
+					Payload: adapterBody(chunk.Payload, a.executor),
 					Err:     a.homeLocalExecutorError(ctx, chunk.Err),
 				}
 			}

@@ -1097,6 +1097,10 @@ func TestFailFromErrorsPrefersResponseBody(t *testing.T) {
 	}
 }
 
+func failFromErrors(errs ...error) usage.Failure {
+	return (&UsageReporter{}).failFromErrors(context.Background(), errs...)
+}
+
 func TestFailFromErrorsMapsContextStatuses(t *testing.T) {
 	tests := []struct {
 		name string
@@ -1507,6 +1511,27 @@ func TestFailFromErrorsCarriesStreamTruncatedCode(t *testing.T) {
 	}
 }
 
+func TestUsageReporterTruncatedStreamKeepsClassificationOverCooldownRule(t *testing.T) {
+	const message = "upstream stream closed before finishReason"
+	rules := []config.RequestScopedErrorRule{{Status: http.StatusBadGateway, Match: []string{message}, Action: cliproxyauth.RequestScopedActionContinueAndCooldown}}
+	auth := &cliproxyauth.Auth{Provider: "openai-compatibility", Metadata: map[string]any{"request_scoped_errors": rules}}
+	for _, ctx := range []context.Context{t.Context(), usage.WithHomeSelection(t.Context(), usage.HomeSelection{Model: "model"})} {
+		reporter := NewUsageReporter(ctx, auth.Provider, "model", auth)
+		for _, tc := range []struct {
+			err  error
+			want string
+		}{
+			{fmt.Errorf("stream: %w", &streamTruncatedTestError{msg: message}), usage.FailureStreamTruncatedCode},
+			{&cliproxyauth.Error{HTTPStatus: http.StatusBadGateway, Message: message}, usage.FailureForceCooldownCode},
+		} {
+			fail := reporter.failFromErrors(ctx, tc.err)
+			if fail.StatusCode != http.StatusBadGateway || fail.Code != tc.want {
+				t.Errorf("%T: status=%d code=%q, want 502/%q", tc.err, fail.StatusCode, fail.Code, tc.want)
+			}
+		}
+	}
+}
+
 func TestFailFromErrorsCarriesRequestScopedCode(t *testing.T) {
 	errRequest := cliproxyauth.NewRequestScopedError("Use /v1/images/generations for forced image generation.", http.StatusBadRequest)
 	for _, err := range []error{errRequest, fmt.Errorf("validate payload: %w", errRequest)} {
@@ -1515,9 +1540,15 @@ func TestFailFromErrorsCarriesRequestScopedCode(t *testing.T) {
 			t.Fatalf("request-scoped classification lost during usage reporting: %+v", fail)
 		}
 	}
-	plain := failFromErrors(&cliproxyauth.Error{HTTPStatus: http.StatusBadRequest, Message: "model_not_found"})
-	if plain.Code != "" {
-		t.Fatalf("upstream model rejection gained request-scoped classification: %+v", plain)
+	for _, body := range []string{"invalid input", "model_not_found"} {
+		err := &cliproxyauth.Error{HTTPStatus: http.StatusBadRequest, Message: body}
+		if got := failFromErrors(err); got.Code != "" || got.CredentialScope || got.RetryAfter != nil {
+			t.Errorf("standalone usage gained scheduling fields: %+v", got)
+		}
+		home := NewUsageReporter(usage.WithHomeSelection(t.Context(), usage.HomeSelection{Model: "model"}), "codex", "model", nil)
+		if got := home.failFromErrors(t.Context(), err); got.Code != usage.FailureRequestScopedCode {
+			t.Errorf("Home should not cool a credential for plain 400 %q: %+v", body, got)
+		}
 	}
 
 	rules := []config.RequestScopedErrorRule{
@@ -1550,11 +1581,13 @@ func TestFailFromErrorsCarriesRequestScopedCode(t *testing.T) {
 		t.Fatalf("cooldown action rule must set fail.Code=%q, got %+v", usage.FailureForceCooldownCode, failCooldown)
 	}
 
+	// A configured cooldown rule must also override an error that intrinsically implements RequestScopedError.
 	reqScopedForceCool := cliproxyauth.NewRequestScopedError("force_cool_marker", http.StatusBadRequest)
 	if failOverride := reporter.failFromErrors(context.Background(), reqScopedForceCool); failOverride.Code != usage.FailureForceCooldownCode {
 		t.Fatalf("cooldown rule must override intrinsic RequestScopedError: got %+v", failOverride)
 	}
 
+	// Mutating the caller's slice after NewUsageReporter must not affect the reporter's snapshot.
 	rules[0].Match[0] = "mutated_after_creation"
 	failIsolated := reporter.failFromErrors(context.Background(), errNotFound)
 	if failIsolated.Code != usage.FailureRequestScopedCode {
@@ -1579,6 +1612,8 @@ func TestFailFromErrorsCarriesRequestScopedCode(t *testing.T) {
 	}
 	ctxWithCfg := cliproxyauth.WithRequestScopedErrorConfig(context.Background(), cfg)
 	oauthReporter := NewUsageReporter(ctxWithCfg, "codex", "gpt-5.4", oauthAuth)
+	// Updating token fingerprint with an OAuth auth that has no per-auth metadata rules
+	// must preserve the OAuth rules resolved from the context config at reporter creation.
 	oauthReporter.UpdateAccessTokenFingerprint(&cliproxyauth.Auth{
 		ID:         "oauth-rule-test",
 		Provider:   "codex",
@@ -2313,11 +2348,12 @@ func TestStripUsageMetadataContinuationNonTerminalGuard(t *testing.T) {
 }
 
 func TestUpdateAccessTokenFingerprintPreservesAndResolvesConfigRules(t *testing.T) {
+	// An unclassified 403 makes a removed rule distinguishable from the SDK default.
 	cfg := &config.Config{
 		OAuthRequestScopedErrors: map[string][]config.RequestScopedErrorRule{
 			"antigravity": {
 				{
-					Status: http.StatusBadRequest,
+					Status: http.StatusForbidden,
 					Match:  []string{"global_rule_marker"},
 					Action: cliproxyauth.RequestScopedActionStop,
 				},
@@ -2327,13 +2363,13 @@ func TestUpdateAccessTokenFingerprintPreservesAndResolvesConfigRules(t *testing.
 	ctxWithCfg := cliproxyauth.WithRequestScopedErrorConfig(context.Background(), cfg)
 	perAuthRules := []config.RequestScopedErrorRule{
 		{
-			Status: http.StatusBadRequest,
+			Status: http.StatusForbidden,
 			Match:  []string{"per_auth_only_marker"},
 			Action: cliproxyauth.RequestScopedActionStopAndCooldown,
 		},
 	}
-	errGlobal := &cliproxyauth.Error{HTTPStatus: http.StatusBadRequest, Message: "global_rule_marker"}
-	errPerAuth := &cliproxyauth.Error{HTTPStatus: http.StatusBadRequest, Message: "per_auth_only_marker"}
+	errGlobal := &cliproxyauth.Error{HTTPStatus: http.StatusForbidden, Message: "global_rule_marker"}
+	errPerAuth := &cliproxyauth.Error{HTTPStatus: http.StatusForbidden, Message: "per_auth_only_marker"}
 
 	t.Run("falls back to config rules when refreshed auth removes per-auth metadata rules", func(t *testing.T) {
 		initialAuth := &cliproxyauth.Auth{

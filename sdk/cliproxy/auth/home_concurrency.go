@@ -247,7 +247,8 @@ func decodeHomeDispatchError(raw []byte) error {
 		result.HTTPStatus = http.StatusNotFound
 	case "model_cooldown":
 		result.HTTPStatus = http.StatusTooManyRequests
-		cooldownErr := &homeDispatchRetryAfterError{cause: result}
+		result.Message = detail.BlockingReasons.Describe(result.Message)
+		cooldownErr := &homeDispatchRetryAfterError{cause: result, CredentialBlockingSummary: detail.BlockingReasons}
 		if detail.RetryAfterMS > 0 {
 			cooldownErr.retryAfter = time.Duration(detail.RetryAfterMS) * time.Millisecond
 		}
@@ -265,7 +266,12 @@ func decodeHomeDispatchError(raw []byte) error {
 		result.HTTPStatus = http.StatusPaymentRequired
 	case "user_period_limit_exceeded":
 		result.HTTPStatus = http.StatusTooManyRequests
-	case "auth_not_found", "auth_unavailable", "refresh_temporarily_unavailable", "home_unavailable",
+	case "auth_not_found", "auth_unavailable":
+		result.HTTPStatus = http.StatusServiceUnavailable
+		if summary := detail.BlockingReasons.BlockingSummary(); summary != "" {
+			return &authUnavailableError{base: result, blockingSummary: summary}
+		}
+	case "refresh_temporarily_unavailable", "home_unavailable",
 		"concurrency_protocol_required", "concurrency_tracker_unavailable", "concurrency_node_unavailable":
 		result.HTTPStatus = http.StatusServiceUnavailable
 	}
@@ -289,8 +295,12 @@ func verifyAccountedHomeConcurrencyIdentity(tuple homeConcurrencyTuple, auth *Au
 // SafeResponseHeaders returns trusted response headers only for concrete
 // retry/cooldown errors.
 func SafeResponseHeaders(err error) http.Header {
+	// An exhausted Home round owns the aggregated multi-credential deadline;
+	// a per-attempt trusted annotation deeper in the chain must not replace it.
 	var exhausted *homeRetryRoundExhaustedError
 	if errors.As(err, &exhausted) && exhausted != nil {
+		// A nil aggregate means immediate or no aggregate hint; the last
+		// attempt's positive hint must not replace that decision.
 		if retryAfter := exhausted.RetryAfter(); retryAfter != nil {
 			return safeRetryAfterHeader(*retryAfter)
 		}

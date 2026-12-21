@@ -1932,6 +1932,47 @@ func NormalizeJSONSchemaNumericConstraints(jsonStr string) string {
 	return doc.String()
 }
 
+// NormalizeJSONSchemaNumericConstraintsDoc performs the same normalization as
+// NormalizeJSONSchemaNumericConstraints in place on doc at basePath (or root
+// when basePath is empty), avoiding intermediate serialization across stages.
+func NormalizeJSONSchemaNumericConstraintsDoc(doc *ojson.Doc, basePath string) bool {
+	if doc == nil || doc.Len() == 0 {
+		return false
+	}
+	node := schemaNodeAtPathDoc(doc, basePath)
+	if !node.IsObject() {
+		return false
+	}
+	raw := node.Raw
+	if !hasNumericSchemaConstraintKeyword(raw) && !hasNumericSchemaTypeCandidate(raw) && !strings.Contains(raw, `\u`) && !strings.Contains(raw, `\U`) {
+		return false
+	}
+	changed := false
+	walkJSONSchemaFields(node, basePath, func(key string, val ojson.Result, path string) {
+		switch key {
+		case "type":
+			if val.Type == ojson.Number {
+				if n, ok := parseSchemaNonNegativeInt(val.Raw); ok {
+					if typeName, okType := protoSchemaTypeName(n); okType {
+						if doc.Set(path, typeName) == nil {
+							changed = true
+						}
+					}
+				}
+			}
+		case "minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties":
+			if val.Type == ojson.String {
+				if n, ok := parseSchemaNonNegativeInt(val.String()); ok {
+					if doc.Set(path, n) == nil {
+						changed = true
+					}
+				}
+			}
+		}
+	})
+	return changed
+}
+
 func normalizeNumericSchemaNodeDoc(raw string, node ojson.Result, prefix string, doc **ojson.Doc) {
 	ensureDoc := func() *ojson.Doc {
 		if *doc == nil {
@@ -2278,6 +2319,9 @@ func mergeAllOf(jsonStr string) string {
 	return jsonStr
 }
 
+// mergeMissingSchemaAtPathDoc recursively fills absent fields without replacing any existing
+// definition. A parent schema is the canonical definition; allOf and conditional branches may
+// enrich gaps in it, but can never replace it with a narrower branch shell.
 func mergeMissingSchemaAtPathDoc(doc *ojson.Doc, destination string, incoming ojson.Result) {
 	existing := doc.Get(destination)
 	if !existing.Exists() {
@@ -2801,6 +2845,9 @@ func removeUnsupportedKeywords(jsonStr string, options jsonSchemaCleanOptions) s
 func removeExtensionFields(jsonStr string) string {
 	var paths []string
 	walkForExtensions(ojson.Parse(jsonStr), "", &paths)
+	// walkForExtensions returns paths in a way that deeper paths are added before their ancestors
+	// when they are not deleted wholesale, but since we skip children of deleted x-* nodes,
+	// any collected path is safe to delete.
 	if len(paths) == 0 {
 		return jsonStr
 	}

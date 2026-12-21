@@ -11,8 +11,14 @@ const (
 	ABIVersion uint32 = 1
 	// SchemaVersion tracks the RPC JSON contract exchanged at plugin.register.
 	// Version 2 adds request lifecycle completion and active request termination.
+	// Version 3 omits OriginalRequest/RequestBody on payload stream chunks
+	// (ChunkIndex >= 0); those fields remain on StreamChunkHeaderInitIndex only.
 	// Plugins that still need per-chunk request bodies should keep schema_version < 3.
-	// Plugins that still need per-chunk history chunks should keep schema_version < 5.
+	// Version 4 adds upstream WebSocket response event observation.
+	// Version 5 omits HistoryChunks on payload stream chunks (ChunkIndex >= 0);
+	// those fields remain on StreamChunkHeaderInitIndex only. Plugins that still need
+	// per-chunk history chunks should keep schema_version < 5.
+	// Version 6 preserves raw JSON bodies for plugin management responses.
 	// Plugins that still require HTML entity escaping on JSON response strings
 	// should keep schema_version < 6.
 	// Version 7 lets request interceptors opt out of receiving the request body
@@ -45,7 +51,15 @@ const (
 	// stream_chunk_omit_request_bodies_on_header_init; RequestID, Kind, headers, and
 	// metadata remain populated. Plugins that declare the flags on schema_version < 13
 	// (or do not declare them) still receive the request bodies.
-	SchemaVersion uint32 = 13
+	// Version 14 adds opt-in native session-affinity binding advice via
+	// capabilities.session_binding_advisor, reusing the scheduler.pick RPC transport
+	// with minimal cross-priority candidate context while keeping host.affinity.lookup
+	// enabled when no full scheduler is active.
+	// Version 15 adds opt-in terminal binding outcome reporting for session_binding_advisor
+	// plugins via capabilities.session_binding_outcome_observer and session_binding.outcome.
+	// Version 16 adds opt-in post-restart explicit session binding restore via
+	// capabilities.session_binding_restorer and the session_binding.restore.* methods.
+	SchemaVersion uint32 = 16
 	// SchemaVersionStreamChunkOmitRequestBody is the first schema version that omits
 	// request bodies on payload stream-chunk interceptor calls.
 	SchemaVersionStreamChunkOmitRequestBody uint32 = 3
@@ -86,6 +100,18 @@ const (
 	// stream chunk interceptors may opt out of receiving OriginalRequest and RequestBody
 	// on StreamChunkHeaderInitIndex calls.
 	SchemaVersionStreamChunkHeaderInitOmitRequestBodies uint32 = 13
+	// SchemaVersionSessionBindingAdvisor is the first schema version where a plugin
+	// may opt into advising native session affinity new/replacement bindings via
+	// capabilities.session_binding_advisor while reusing the scheduler.pick RPC transport.
+	SchemaVersionSessionBindingAdvisor uint32 = 14
+	// SchemaVersionSessionBindingOutcomeObserver is the first schema version where a
+	// session_binding_advisor plugin may opt into session_binding.outcome notifications
+	// via capabilities.session_binding_outcome_observer.
+	SchemaVersionSessionBindingOutcomeObserver uint32 = 15
+	// SchemaVersionSessionBindingRestore is the first schema version where a plugin
+	// may opt into post-restart native explicit session binding restore via
+	// capabilities.session_binding_restorer and session_binding.restore.* methods.
+	SchemaVersionSessionBindingRestore uint32 = 16
 )
 
 const (
@@ -113,6 +139,14 @@ const (
 	MethodSchedulerPickCancel = "scheduler.pick.cancel"
 	// MethodSchedulerContinuity asks a scheduler plugin whether a request should proceed, wait, or disable continuity.
 	MethodSchedulerContinuity = "scheduler.continuity"
+	// MethodSessionBindingOutcome delivers the terminal native session-binding outcome for an advisor recommendation.
+	MethodSessionBindingOutcome = "session_binding.outcome"
+	// MethodSessionBindingRestoreLookup asks an opted-in plugin for a pre-restart explicit binding suggestion.
+	MethodSessionBindingRestoreLookup = "session_binding.restore.lookup"
+	// MethodSessionBindingRestoreEvent delivers committed explicit binding or host-confirmed restore notifications.
+	MethodSessionBindingRestoreEvent = "session_binding.restore.event"
+	// MethodSessionBindingRestoreRelease notifies an opted-in plugin that persisted hints must be invalidated.
+	MethodSessionBindingRestoreRelease = "session_binding.restore.release"
 	// MethodModelRoute asks a router plugin to select a plugin executor for a matching request.
 	MethodModelRoute = "model.route"
 
@@ -171,6 +205,7 @@ const (
 	MethodHostModelExecuteStream = "host.model.execute_stream"
 	MethodHostModelStreamRead    = "host.model.stream_read"
 	MethodHostModelStreamClose   = "host.model.stream_close"
+	MethodHostModelCatalog       = "host.model.catalog"
 	MethodHostStreamEmit         = "host.stream.emit"
 	MethodHostStreamClose        = "host.stream.close"
 	MethodHostLog                = "host.log"
@@ -229,6 +264,22 @@ type Envelope struct {
 	Error  *Error          `json:"error,omitempty"`
 }
 
+// Error carries a structured plugin failure across RPC envelopes and stream
+// error_detail callbacks (host.stream.emit and host.stream.close).
+//
+// Routing and cooldown behavior is controlled by HTTPStatus, RetryAfterSeconds,
+// CredentialScoped, and the recognized ErrorCode* values in Code:
+//   - CredentialScoped: true (or Code: ErrorCodeCredentialQuota) on a 429 marks
+//     the entire credential as rate-limited across all of its models
+//     (reason "credential_quota") until RetryAfterSeconds or the quota backoff.
+//   - Code: ErrorCodeTransientRateLimit on a 429 cools only the reporting model
+//     until RetryAfterSeconds without marking quota exceeded.
+//   - Code: ErrorCodeRequestScoped, ErrorCodeStreamTruncated,
+//     ErrorCodeConnectionLifecycle, or ErrorCodeTransientTransport skips
+//     credential/model cooldown.
+//   - Code: ErrorCodeForceCooldown enforces cooldown even when cooling is disabled.
+//   - Code: ErrorCodeModelNotFound cools only the requested model as unsupported.
+//   - Code: ErrorCodeNotImplemented keeps count_tokens failures availability-neutral.
 type Error struct {
 	Code      string `json:"code"`
 	Message   string `json:"message"`

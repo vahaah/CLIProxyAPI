@@ -22,6 +22,13 @@ import (
 
 // responsesLocalInterrupt cancels an in-flight HTTP turn. A websocket upstream
 // does not use it; that interrupt is written to the existing socket instead.
+// A claimed frame is never silently dropped: the forward loop consumes it, or
+// deliver returns false so the reader answers the interrupt itself.
+//
+// wsTurnActive is the socket-scoped ownership gate: while the current turn
+// runs on an upstream websocket, no frame may claim the local path at all,
+// not even in the window after that socket was lost. "No live websocket
+// channel right now" must never be read as "this turn is HTTP".
 type responsesLocalInterrupt struct {
 	mu           sync.Mutex
 	active       bool
@@ -33,6 +40,9 @@ func newResponsesLocalInterrupt() *responsesLocalInterrupt {
 	return &responsesLocalInterrupt{frames: make(chan []byte, 1)}
 }
 
+// begin activates claims for a turn and records its ownership in the same
+// critical section: a websocket-owned turn must never expose an instant in
+// which claims are active but ownership is not yet visible to deliver.
 func (s *responsesLocalInterrupt) begin(websocketOwned bool) {
 	if s == nil {
 		return
@@ -43,6 +53,8 @@ func (s *responsesLocalInterrupt) begin(websocketOwned bool) {
 	s.mu.Unlock()
 }
 
+// reactivate reopens claims for the next response on the same turn (duplex),
+// preserving the ownership recorded by begin.
 func (s *responsesLocalInterrupt) reactivate() {
 	if s == nil {
 		return
@@ -61,6 +73,9 @@ func (s *responsesLocalInterrupt) endWebsocketTurn() {
 	s.mu.Unlock()
 }
 
+// stopClaims stops accepting new frames without draining the queue: a frame
+// already claimed by deliver stays consumable so the forward loop answers it
+// instead of silently dropping it when the turn ends.
 func (s *responsesLocalInterrupt) stopClaims() {
 	if s == nil {
 		return
@@ -70,14 +85,18 @@ func (s *responsesLocalInterrupt) stopClaims() {
 	s.mu.Unlock()
 }
 
+// end stops new claims at turn teardown; claimed frames stay queued for
+// takeClaimed so they can still be answered.
 func (s *responsesLocalInterrupt) end() {
 	s.stopClaims()
 }
 
+// deactivate stops new claims once the turn completed.
 func (s *responsesLocalInterrupt) deactivate() {
 	s.stopClaims()
 }
 
+// isActive reports whether new frames may still be claimed for the turn.
 func (s *responsesLocalInterrupt) isActive() bool {
 	if s == nil {
 		return false
@@ -87,6 +106,9 @@ func (s *responsesLocalInterrupt) isActive() bool {
 	return s.active
 }
 
+// deliver claims a frame only if it is actually retained: a full queue
+// rejects so the reader answers the frame itself instead of the client
+// waiting for an answer that only ever addresses the first claim.
 func (s *responsesLocalInterrupt) deliver(payload []byte) bool {
 	if s == nil {
 		return false
@@ -111,6 +133,8 @@ func (s *responsesLocalInterrupt) framesChan() <-chan []byte {
 	return s.frames
 }
 
+// takeClaimed consumes a queued claimed frame without blocking. The caller
+// becomes responsible for answering it exactly once.
 func (s *responsesLocalInterrupt) takeClaimed() []byte {
 	if s == nil {
 		return nil

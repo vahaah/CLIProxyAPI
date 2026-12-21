@@ -98,6 +98,11 @@ class UpstreamSync(unittest.TestCase):
         """[control:sync-reject]"""
         self.install_existing(build_fails=True)
 
+    def test_hub_guide_records_the_merged_release(self):
+        """[control:sync-guide-release]"""
+        release = subprocess.check_output(["git", "describe", "--tags", "--abbrev=0"], cwd=ROOT, text=True).strip()
+        self.assertIn(f"This fork tracks CLIProxyAPI **{release}**.", (ROOT / "MINI_HUB.md").read_text())
+
     def test_translator_guard_admits_upstream_and_rejects_fork_edits(self):
         """[control:sync-translator-paths]"""
         with tempfile.TemporaryDirectory() as temporary:

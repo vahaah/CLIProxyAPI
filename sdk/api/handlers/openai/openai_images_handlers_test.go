@@ -686,6 +686,8 @@ type xaiImagesCaptureCall struct {
 	reqModel       string
 	requestedModel string
 	payloadModel   string
+	aspectRatio    string
+	resolution     string
 }
 
 type xaiImagesCaptureExecutor struct {
@@ -712,6 +714,8 @@ func (e *xaiImagesCaptureExecutor) Execute(_ context.Context, auth *coreauth.Aut
 		reqModel:       req.Model,
 		requestedModel: requestedModel,
 		payloadModel:   strings.TrimSpace(ojson.GetBytesNoCopy(req.Payload, "model").String()),
+		aspectRatio:    ojson.GetBytesNoCopy(req.Payload, "aspect_ratio").String(),
+		resolution:     ojson.GetBytesNoCopy(req.Payload, "resolution").String(),
 	})
 	e.mu.Unlock()
 	return coreexecutor.Response{
@@ -777,6 +781,41 @@ func newXAIImagesRoutingTestHandler(t *testing.T, forceModelPrefix bool, authID 
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{ForceModelPrefix: forceModelPrefix}, manager)
 	return NewOpenAIAPIHandler(base), executor
+}
+
+func TestXAIImagesGenerationsMaps1080pSize(t *testing.T) {
+	handler, executor := newXAIImagesRoutingTestHandler(t, false, "xai-1080p-image-auth", "", []string{xaiImages20Model})
+
+	for _, tc := range []struct {
+		name       string
+		fields     string
+		aspect     string
+		resolution string
+	}{
+		{"landscape", `"size":"1920x1080"`, "16:9", "2k"},
+		{"portrait", `"size":"1080x1920"`, "9:16", "2k"},
+		{"explicit resolution", `"size":"1920x1080","resolution":"1k"`, "16:9", "1k"},
+		{"native fields", `"aspect_ratio":"16:9","resolution":"2k"`, "16:9", "2k"},
+		{"1K square", `"size":"1024x1024"`, "1:1", "1k"},
+		{"2K square", `"size":"2048x2048"`, "1:1", "2k"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(executor.Calls())
+			body := strings.NewReader(`{"model":"grok-imagine-image-2.0","prompt":"an image",` + tc.fields + `}`)
+			resp := performImagesEndpointRequest(t, imagesGenerationsPath, "application/json", body, handler.ImagesGenerations)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d: %s", resp.Code, http.StatusOK, resp.Body.String())
+			}
+			calls := executor.Calls()
+			if len(calls) != before+1 {
+				t.Fatalf("executor calls = %d, want %d", len(calls), before+1)
+			}
+			got := calls[before]
+			if got.aspectRatio != tc.aspect || got.resolution != tc.resolution {
+				t.Fatalf("upstream parameters = %s/%s, want %s/%s", got.aspectRatio, got.resolution, tc.aspect, tc.resolution)
+			}
+		})
+	}
 }
 
 func TestXAIImagesRoutesWithPrefixedModelWhenForceModelPrefixEnabled(t *testing.T) {
@@ -1359,8 +1398,10 @@ func TestImagesStreamKeepAliveDoesNotSplitCompletedEventMidLine_Issue7330(t *tes
 		go func() {
 			data <- []byte(keepAliveFrame)
 			data <- []byte(completedPart1)
+			// Tick while in the middle of the image_generation.completed data: line.
 			tickChan <- time.Unix(1, 0)
 			data <- []byte(completedPart2)
+			// Tick after the SSE event has completed with \n\n.
 			tickChan <- time.Unix(2, 0)
 			close(data)
 		}()
@@ -1428,10 +1469,14 @@ func TestImagesStreamKeepAliveDoesNotSplitCompletedEventMidLine_Issue7330(t *tes
 			})
 
 			go func() {
+				// First chunk itself is an incomplete SSE event (first 32KB read of image_generation.completed).
 				chunks <- coreexecutor.StreamChunk{Payload: []byte(completedPart1)}
+				// Keep-alive tick fires before the second chunk of the same line arrives.
 				tickChan <- time.Unix(1, 0)
 				chunks <- coreexecutor.StreamChunk{Payload: []byte(completedPart2)}
+				// Wait until the handler receives completedPart2 and resets the keep-alive timer.
 				<-resetCh
+				// Keep-alive tick fires at the completed event boundary.
 				tickChan <- time.Unix(2, 0)
 				close(chunks)
 			}()
@@ -1524,8 +1569,10 @@ func TestImagesStreamKeepAliveDoesNotSplitCompletedEventMidLine_Issue7330(t *tes
 
 		firstChunk := []byte("event: response.created\ndata: {\"type\":\"response.created\"}\n\n")
 		go func() {
+			// Ignored non-image event and buffered incomplete frame produce no downstream output.
 			data <- []byte("event: response.in_progress\ndata: {\"type\":\"response.in_progress\"}\n\n")
 			data <- []byte("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"image_generation_call\",")
+			// Keep-alive tick must still be written while downstream has received no output.
 			tickChan <- time.Unix(1, 0)
 			data <- []byte("\"result\":\"aW1hZ2U=\"}]}}\n\n")
 			close(data)

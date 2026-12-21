@@ -423,6 +423,7 @@ func TestDisabledCodexRejectedRefreshTokenDoesNotSpin(t *testing.T) {
 	lead := CodexOuterRefreshLead
 	setRefreshLeadFactory(t, "codex", func() *time.Duration { return &lead })
 
+	// Access token still valid for 66h, i.e. inside the 96h CodexOuterRefreshLead window.
 	exp := now.Add(66 * time.Hour)
 	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, exp.Unix())))
 	accessToken := "eyJhbGciOiJub25lIn0." + payload + ".sig"
@@ -452,6 +453,7 @@ func TestDisabledCodexRejectedRefreshTokenDoesNotSpin(t *testing.T) {
 		t.Fatalf("Register error: %v", errReg)
 	}
 
+	// 1. First refresh attempt fails terminally; NextRefreshAfter must be deferred to exp (not 5m backoff).
 	m.refreshAuth(ctx, a.ID)
 	got, _ := m.GetByID(a.ID)
 	if got == nil {
@@ -467,6 +469,8 @@ func TestDisabledCodexRejectedRefreshTokenDoesNotSpin(t *testing.T) {
 		t.Fatalf("NextRefreshAfter = %v, want access token expiry %v", got.NextRefreshAfter, exp)
 	}
 
+	// 2. Even if NextRefreshAfter has elapsed while the access token is still valid inside the 96h lead window,
+	// a refresh job must restore NextRefreshAfter=exp and the scheduler must not spin or re-trigger before exp.
 	m.mu.Lock()
 	m.auths[a.ID].NextRefreshAfter = now.Add(-time.Second)
 	epoch := m.auths[a.ID].RegistrationEpoch
@@ -490,6 +494,7 @@ func TestDisabledCodexRejectedRefreshTokenDoesNotSpin(t *testing.T) {
 		t.Fatalf("upstream RefreshCalls = %d, want 1", ex.RefreshCalls())
 	}
 
+	// 3. Even with NextRefreshAfter cleared, shouldRefresh must be false and nextRefreshCheckAt must defer to exp.
 	m.mu.Lock()
 	m.auths[a.ID].NextRefreshAfter = time.Time{}
 	gen0 := m.auths[a.ID].Generation
@@ -518,6 +523,7 @@ func TestDisabledCodexRejectedRefreshTokenDoesNotSpin(t *testing.T) {
 		t.Fatalf("Generation bumped from %d to %d without due refresh", gen0, afterLoop.Generation)
 	}
 
+	// 4. Once the access token expires on the disabled credential, it must be unscheduled and retain StatusDisabled.
 	afterExp := exp.Add(time.Second)
 	m.mu.RLock()
 	cur = m.auths[a.ID]
@@ -528,6 +534,8 @@ func TestDisabledCodexRejectedRefreshTokenDoesNotSpin(t *testing.T) {
 		t.Fatalf("at access token expiry for disabled credential: shouldRefresh=%v scheduled=%v, want false/false", shouldRefExpired, okExpired)
 	}
 
+	// 5. A disabled credential whose access token is already expired on the first terminal refresh failure
+	// must unschedule immediately with NextRefreshAfter=zero and keep StatusDisabled.
 	expPast := now.Add(-time.Hour)
 	expiredPayload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, expPast.Unix())))
 	expiredAccessToken := "eyJhbGciOiJub25lIn0." + expiredPayload + ".sig"
