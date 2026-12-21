@@ -1129,8 +1129,6 @@ func finalizeCodexThinkingBlock(params *ConvertCodexResponseToClaudeParams) []by
 
 	params.BlockIndex++
 	params.ThinkingBlockOpen = false
-	// Preserve the phase marker for lossless replay and mirror public commentary
-	// into visible text. Genuine reasoning is never mirrored.
 	if signatureToEmit == codexCommentarySignatureMarker && params.PublicCommentaryText.Len() > 0 {
 		text := params.PublicCommentaryText.String()
 		params.PublicCommentaryText.Reset()

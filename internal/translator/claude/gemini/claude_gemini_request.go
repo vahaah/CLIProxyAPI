@@ -249,7 +249,6 @@ func convertGeminiRequestToClaude(modelName string, inputRawJSON []byte, stream 
 				contentItems = contentItems[:0]
 				sendable = 0
 			}
-			// Split mixed function calls and results without losing their order or IDs.
 			switchRole := func(nextRole string) {
 				if role != nextRole {
 					flushContent()
@@ -416,8 +415,6 @@ func convertGeminiRequestToClaude(modelName string, inputRawJSON []byte, stream 
 	return thinking.ApplyTranslatedSummaryToClaude(outDoc.Bytes(), rawJSON, "gemini", modelName), errResult
 }
 
-// orderGeminiClaudeToolResults keeps tool results before other user content,
-// including when adjacent Gemini user turns were merged into one Claude turn.
 func orderGeminiClaudeToolResults(messages [][]byte) {
 	for i, message := range messages {
 		root := util.ParseGJSONBytesNoCopy(message)

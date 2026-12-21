@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "specs": ["docs/adr/0004-route-by-each-credential-reset.md"],
+  "tests": ["sdk/cliproxy/auth/selector_reset_test.go"],
+  "links": [{"criterion": "ROUTING-1", "controls": ["reset-route-execute", "reset-route-mixed-pool", "reset-route-websocket"]}],
+  "exemptions": []
+}

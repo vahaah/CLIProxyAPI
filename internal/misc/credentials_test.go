@@ -188,6 +188,33 @@ func TestWriteFileAtomic_CreatesNewFileAndParentDir(t *testing.T) {
 	}
 }
 
+func TestWriteFileAtomicUpdatesCredentialThroughSymlink(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "shared.json")
+	link := filepath.Join(t.TempDir(), "auth.json")
+	if errWrite := os.WriteFile(target, []byte("{\"type\":\"original\"}"), 0o600); errWrite != nil {
+		t.Fatal(errWrite)
+	}
+	if errLink := os.Symlink(target, link); errLink != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink creation unavailable: %v", errLink)
+		}
+		t.Fatal(errLink)
+	}
+
+	updated := []byte("{\"type\":\"updated\"}")
+	if errWrite := WriteFileAtomic(link, updated, 0o600); errWrite != nil {
+		t.Fatal(errWrite)
+	}
+	actual, errRead := os.ReadFile(target)
+	if errRead != nil || string(actual) != string(updated) {
+		t.Fatalf("target content = %q, error = %v, want %q", actual, errRead, updated)
+	}
+	linkTarget, errReadLink := os.Readlink(link)
+	if errReadLink != nil || linkTarget != target {
+		t.Fatalf("link target = %q, error = %v, want %q", linkTarget, errReadLink, target)
+	}
+}
+
 func TestWriteFileAtomic_EmptyPathReturnsError(t *testing.T) {
 	if errWrite := WriteFileAtomic("   ", []byte("{}"), 0o600); errWrite == nil {
 		t.Fatal("WriteFileAtomic() with empty path succeeded, want error")

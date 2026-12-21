@@ -726,8 +726,6 @@ func convertClaudeRequestToAntigravityWithWebSearchContext(ctx context.Context, 
 							} else if functionResponseResult.Raw != "" {
 								translatorcommon.SetGeminiFunctionResponseResultDoc(functionResponseDoc, responsePath, functionResponseResult)
 							} else {
-								// Content field is missing entirely — .Raw is empty which
-								// causes ojson.SetRaw to produce invalid JSON (e.g. "result":}).
 								_ = functionResponseDoc.Set(responsePath, "")
 							}
 

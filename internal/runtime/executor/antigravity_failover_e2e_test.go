@@ -104,8 +104,7 @@ func TestAntigravityManagerFailoverMultiTurnABBandABA(t *testing.T) {
 	t.Run("A_to_B_to_B_keeps_scrubbing_A_and_preserves_B_signatures", func(t *testing.T) {
 		cache.ClearAntigravityCredentialSignatures()
 		t.Cleanup(cache.ClearAntigravityCredentialSignatures)
-		var failA atomic.Bool
-		srvA, muA, bodiesA := newUpstream(t, sigA, &failA)
+		srvA, muA, bodiesA := newUpstream(t, sigA, nil)
 		srvB, muB, bodiesB := newUpstream(t, sigB, nil)
 
 		cfg := &config.Config{RequestRetry: 1}

@@ -455,49 +455,57 @@ func (m *Manager) wrapStreamResultWithCancelAndAuthResolver(ctx context.Context,
 			rewriter = NewStreamRewriter(StreamRewriteOptions{RewriteModel: aliasResult.OriginalAlias})
 		}
 		emit := func(chunk cliproxyexecutor.StreamChunk) bool {
-			if chunk.Err != nil && !failed {
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					if shouldRecordCanceledUpstreamError(provider, chunk.Err) {
+			streamErr := chunk.Err
+			if streamErr == nil {
+				streamErr = chunk.PayloadError
+			}
+			if streamErr != nil {
+				if !failed && ctx.Err() != nil {
+					if shouldRecordCanceledUpstreamError(provider, streamErr) {
 						if outcomeState.CompareAndSwap(streamOutcomeNone, streamOutcomeFailure) {
-							m.recordCanceledUpstreamCooldown(ctx, currentAuth(), provider, resultModel, routeModel, opts, chunk.Err, ephemeralResult, executionSeq)
+							m.recordCanceledUpstreamCooldown(ctx, currentAuth(), provider, resultModel, routeModel, opts, streamErr, ephemeralResult, executionSeq)
 						}
 						failed = true
 						return false
 					}
-					if !isRequestScopedError(chunk.Err) {
+					if !isRequestScopedError(streamErr) {
 						failed = true
 						return false
 					}
 				}
-				failed = true
 				active := currentAuth()
-				entry := logEntryWithRequestID(ctx)
-				warnLogUpstreamFailure(ctx, entry, provider, resultModel, active, time.Since(streamStart), chunk.Err)
-				rerr := resultErrorFromError(chunk.Err)
-				action, okAction := matchRequestScopedErrorAction(active, chunk.Err, m.requestScopedErrorConfig(ctx))
-				result := Result{AuthID: active.ID, AccountID: active.ConfiguredAccountID(), accountIDCaptured: true, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: opts, AccessToken: currentAccessToken(active), CredentialVersion: active.CredentialVersion, RegistrationEpoch: active.RegistrationEpoch, ExecutionSeq: executionSeq}
-				result.RetryAfter = retryAfterFromError(chunk.Err)
-				result.CredentialScope = isCredentialScopedError(chunk.Err)
-				applyRequestScopedActionToResult(chunk.Err, action, okAction, &result)
-				if outcomeState.CompareAndSwap(streamOutcomeNone, streamOutcomeFailure) {
-					m.recordExecutionResult(ctx, result, active, ephemeralResult)
+				action, okAction := matchRequestScopedErrorAction(active, streamErr, m.requestScopedErrorConfig(ctx))
+				if !failed {
+					failed = true
+					entry := logEntryWithRequestID(ctx)
+					warnLogUpstreamFailure(ctx, entry, provider, resultModel, active, time.Since(streamStart), streamErr)
+					rerr := resultErrorFromError(streamErr)
+					result := Result{AuthID: active.ID, AccountID: active.ConfiguredAccountID(), accountIDCaptured: true, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: false, Error: rerr, Options: opts, AccessToken: currentAccessToken(active), CredentialVersion: active.CredentialVersion, RegistrationEpoch: active.RegistrationEpoch, ExecutionSeq: executionSeq}
+					result.RetryAfter = retryAfterFromError(streamErr)
+					result.CredentialScope = isCredentialScopedError(streamErr)
+					applyRequestScopedActionToResult(streamErr, action, okAction, &result)
+					if outcomeState.CompareAndSwap(streamOutcomeNone, streamOutcomeFailure) {
+						m.recordExecutionResult(ctx, result, active, ephemeralResult)
+					}
 				}
-				poolProviders := routeProvidersFromContext(ctx)
-				if len(poolProviders) == 0 && strings.TrimSpace(provider) != "" {
-					poolProviders = []string{provider}
-				}
-				poolModel := routeModel
-				if strings.TrimSpace(poolModel) == "" {
-					poolModel = resultModel
-				}
-				chunk.Err = m.AnnotateMidStreamOverloadRetryAfter(ctx, poolProviders, poolModel, opts, active.ID, chunk.Err)
-				if okAction && !isRequestTerminatedError(chunk.Err) {
-					if isRequestScopedStop(action, okAction) {
-						if !isRequestStopError(chunk.Err) && !isAntigravityTerminalPolicyStopError(provider, chunk.Err) {
-							chunk.Err = wrapRequestStopError(chunk.Err)
+				if chunk.Err != nil {
+					poolProviders := routeProvidersFromContext(ctx)
+					if len(poolProviders) == 0 && strings.TrimSpace(provider) != "" {
+						poolProviders = []string{provider}
+					}
+					poolModel := routeModel
+					if strings.TrimSpace(poolModel) == "" {
+						poolModel = resultModel
+					}
+					chunk.Err = m.AnnotateMidStreamOverloadRetryAfter(ctx, poolProviders, poolModel, opts, active.ID, chunk.Err)
+					if okAction && !isRequestTerminatedError(chunk.Err) {
+						if isRequestScopedStop(action, okAction) {
+							if !isRequestStopError(chunk.Err) && !isAntigravityTerminalPolicyStopError(provider, chunk.Err) {
+								chunk.Err = wrapRequestStopError(chunk.Err)
+							}
+						} else if shouldWrapRequestScopedContinueError(provider, chunk.Err, action, okAction) {
+							chunk.Err = wrapRequestScopedContinueError(chunk.Err)
 						}
-					} else if shouldWrapRequestScopedContinueError(provider, chunk.Err, action, okAction) {
-						chunk.Err = wrapRequestScopedContinueError(chunk.Err)
 					}
 				}
 			}
