@@ -9,7 +9,6 @@
     {"path": "MINI_HUB.md", "obligation": "QR-HUBCTL-EDGES", "modelRefs": ["CommitReset"]},
     {"path": "docs/adr/0006-recover-codex-quota-early.md", "obligation": "QR-FORCE-SHADOW", "modelRefs": ["StartProbe", "CommitReset", "AbortResetOnMismatch"]},
     {"path": "docs/adr/README.md", "obligation": "QR-FORCE-SHADOW", "modelRefs": ["CommitReset"]},
-    {"path": "docs/plans/codex-quota-recovery.md", "obligation": "QR-HOOK-LIFECYCLE", "modelRefs": ["StartProbe", "CommitReset"]},
     {"path": "formal/CONTEXT.md", "obligation": "QR-USAGE-EVAL", "modelRefs": ["StartProbe", "CommitReset"]},
     {"path": "formal/CodexQuotaRecovery.cfg", "obligation": "QR-FORCE-SHADOW", "modelRefs": ["StartProbe", "CommitReset", "AbortResetOnMismatch"]},
     {"path": "formal/CodexQuotaRecovery.tla", "obligation": "QR-FORCE-SHADOW", "modelRefs": ["StartProbe", "CommitReset", "AbortResetOnMismatch"]},
