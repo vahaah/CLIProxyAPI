@@ -28,18 +28,28 @@ var ErrCodexCooldownPersist = errors.New("persist codex cooldown state")
 type CodexQuotaEpoch struct {
 	AuthID            string
 	RegistrationEpoch uint64
+	CredentialVersion uint64
+	AccountID         string
 	Deadline          time.Time
 }
 
 func (e CodexQuotaEpoch) Equal(other CodexQuotaEpoch) bool {
 	return e.AuthID == other.AuthID &&
 		e.RegistrationEpoch == other.RegistrationEpoch &&
+		e.CredentialVersion == other.CredentialVersion &&
+		e.AccountID == other.AccountID &&
 		e.Deadline.Equal(other.Deadline)
 }
 
 // WithinResetWindow reports whether e falls within symmetric slack of a previously reset epoch for the same registration.
 func (e CodexQuotaEpoch) WithinResetWindow(lastReset CodexQuotaEpoch, slack time.Duration) bool {
 	if e.AuthID == "" || e.AuthID != lastReset.AuthID || e.RegistrationEpoch != lastReset.RegistrationEpoch {
+		return false
+	}
+	if e.AccountID != lastReset.AccountID {
+		return false
+	}
+	if e.AccountID == "" && e.CredentialVersion != lastReset.CredentialVersion {
 		return false
 	}
 	cur := normalizeQuotaTimestamp(e.Deadline)
@@ -273,6 +283,8 @@ func CodexQuotaRecoveryCandidate(auth *Auth, now time.Time) (CodexRecoveryCandid
 		Epoch: CodexQuotaEpoch{
 			AuthID:            auth.ID,
 			RegistrationEpoch: auth.RegistrationEpoch,
+			CredentialVersion: auth.CredentialVersion,
+			AccountID:         CodexUsageAccountID(auth),
 			Deadline:          deadline,
 		},
 		CooldownUpdatedAt: normalizeQuotaTimestamp(auth.UpdatedAt),

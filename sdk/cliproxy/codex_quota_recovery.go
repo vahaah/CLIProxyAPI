@@ -448,7 +448,11 @@ func (w *codexQuotaRecoveryWorker) reconcileID(ctx context.Context, id string, n
 		return
 	}
 	if lastReset, hasLast := w.resetEpochs[id]; hasLast {
-		if auth.RegistrationEpoch != lastReset.RegistrationEpoch || now.After(lastReset.Deadline.Add(w.opts.antiFlapSlack)) {
+		currentAccountID := coreauth.CodexUsageAccountID(auth)
+		if auth.RegistrationEpoch != lastReset.RegistrationEpoch ||
+			currentAccountID != lastReset.AccountID ||
+			(lastReset.AccountID == "" && auth.CredentialVersion != lastReset.CredentialVersion) ||
+			now.After(lastReset.Deadline.Add(w.opts.antiFlapSlack)) {
 			delete(w.resetEpochs, id)
 		}
 	}
@@ -468,9 +472,13 @@ func (w *codexQuotaRecoveryWorker) reconcileID(ctx context.Context, id string, n
 	authCfg := codexProbeAuthConfig{
 		accessToken: token,
 		proxyURL:    strings.TrimSpace(auth.ProxyURL),
-		accountID:   coreauth.CodexUsageAccountID(auth),
+		accountID:   cand.Epoch.AccountID,
 	}
 	state := w.states[id]
+	sameWindow := state != nil &&
+		state.epoch.AuthID == cand.Epoch.AuthID &&
+		state.epoch.RegistrationEpoch == cand.Epoch.RegistrationEpoch &&
+		state.epoch.Deadline.Equal(cand.Epoch.Deadline)
 	if state == nil {
 		state = &codexProbeState{
 			epoch:       cand.Epoch,
@@ -478,16 +486,19 @@ func (w *codexQuotaRecoveryWorker) reconcileID(ctx context.Context, id string, n
 			nextProbeAt: w.initialProbeAt(cand.CooldownUpdatedAt, now),
 		}
 		w.states[id] = state
-	} else if !state.epoch.Equal(cand.Epoch) {
+	} else if !sameWindow {
 		w.cancelInFlight(id)
 		state.epoch = cand.Epoch
 		state.authCfg = authCfg
 		state.inErrorBackoff = false
 		state.nextProbeAt = w.initialProbeAt(cand.CooldownUpdatedAt, now)
-	} else if state.authCfg != authCfg {
-		tokenChanged := state.authCfg.accessToken != authCfg.accessToken
+	} else if !state.epoch.Equal(cand.Epoch) || state.authCfg != authCfg {
+		credChanged := state.authCfg.accessToken != authCfg.accessToken ||
+			state.epoch.CredentialVersion != cand.Epoch.CredentialVersion ||
+			state.epoch.AccountID != cand.Epoch.AccountID
+		state.epoch = cand.Epoch
 		state.authCfg = authCfg
-		if tokenChanged && state.inErrorBackoff {
+		if credChanged && state.inErrorBackoff {
 			state.inErrorBackoff = false
 			state.nextProbeAt = now
 		}

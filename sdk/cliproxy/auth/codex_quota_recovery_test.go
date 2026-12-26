@@ -503,7 +503,7 @@ func TestCodexQuotaRecovery_ForceShadow(t *testing.T) {
 				mgr.authEpochs[a.ID] = a.RegistrationEpoch
 				mgr.mu.Unlock()
 
-				epoch := CodexQuotaEpoch{AuthID: a.ID, RegistrationEpoch: a.RegistrationEpoch, Deadline: deadline}
+				epoch := CodexQuotaEpoch{AuthID: a.ID, RegistrationEpoch: a.RegistrationEpoch, CredentialVersion: a.CredentialVersion, AccountID: CodexUsageAccountID(a), Deadline: deadline}
 				updated, models, reset, errReset := mgr.ResetCodexQuotaIfEpochMatches(context.Background(), epoch, now)
 				if errReset != nil || reset || updated != nil || len(models) != 0 {
 					t.Fatalf("ResetCodexQuotaIfEpochMatches() = (%v, %v, %v, %v), want nil/nil/false/nil", updated, models, reset, errReset)
@@ -835,7 +835,7 @@ func TestCodexQuotaRecovery_AntiFlap(t *testing.T) {
 	t.Log("[control:codex-recovery-anti-flap]")
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	weeklyDeadline := now.Add(7 * 24 * time.Hour)
-	lastReset := CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, Deadline: weeklyDeadline}
+	lastReset := CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, CredentialVersion: 1, AccountID: "acct-1", Deadline: weeklyDeadline}
 	readySnap := CodexUsageSnapshot{
 		RateLimit: &CodexRateLimit{
 			Allowed:      true,
@@ -853,70 +853,84 @@ func TestCodexQuotaRecovery_AntiFlap(t *testing.T) {
 	}{
 		{
 			name:        "exact same deadline suppressed",
-			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, Deadline: weeklyDeadline},
+			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, CredentialVersion: 1, AccountID: "acct-1", Deadline: weeklyDeadline},
 			slack:       DefaultCodexAntiFlapSlack,
 			wantWithin:  true,
 			wantOutcome: CodexRestorationSkipAlreadyReset,
 		},
 		{
+			name:        "same account routine token refresh still suppressed",
+			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, CredentialVersion: 2, AccountID: "acct-1", Deadline: weeklyDeadline},
+			slack:       DefaultCodexAntiFlapSlack,
+			wantWithin:  true,
+			wantOutcome: CodexRestorationSkipAlreadyReset,
+		},
+		{
+			name:        "different account_id allowed",
+			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, CredentialVersion: 1, AccountID: "acct-2", Deadline: weeklyDeadline},
+			slack:       DefaultCodexAntiFlapSlack,
+			wantWithin:  false,
+			wantOutcome: CodexRestorationReady,
+		},
+		{
 			name:        "positive drift within 2m suppressed",
-			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, Deadline: weeklyDeadline.Add(DefaultCodexAntiFlapSlack)},
+			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, CredentialVersion: 1, AccountID: "acct-1", Deadline: weeklyDeadline.Add(DefaultCodexAntiFlapSlack)},
 			slack:       DefaultCodexAntiFlapSlack,
 			wantWithin:  true,
 			wantOutcome: CodexRestorationSkipAlreadyReset,
 		},
 		{
 			name:        "negative drift within 2m suppressed",
-			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, Deadline: weeklyDeadline.Add(-DefaultCodexAntiFlapSlack)},
+			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, CredentialVersion: 1, AccountID: "acct-1", Deadline: weeklyDeadline.Add(-DefaultCodexAntiFlapSlack)},
 			slack:       DefaultCodexAntiFlapSlack,
 			wantWithin:  true,
 			wantOutcome: CodexRestorationSkipAlreadyReset,
 		},
 		{
 			name:        "positive drift past 2m allowed",
-			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, Deadline: weeklyDeadline.Add(DefaultCodexAntiFlapSlack + time.Second)},
+			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, CredentialVersion: 1, AccountID: "acct-1", Deadline: weeklyDeadline.Add(DefaultCodexAntiFlapSlack + time.Second)},
 			slack:       DefaultCodexAntiFlapSlack,
 			wantWithin:  false,
 			wantOutcome: CodexRestorationReady,
 		},
 		{
 			name:        "negative drift past 2m allowed",
-			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, Deadline: weeklyDeadline.Add(-DefaultCodexAntiFlapSlack - time.Second)},
+			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, CredentialVersion: 1, AccountID: "acct-1", Deadline: weeklyDeadline.Add(-DefaultCodexAntiFlapSlack - time.Second)},
 			slack:       DefaultCodexAntiFlapSlack,
 			wantWithin:  false,
 			wantOutcome: CodexRestorationReady,
 		},
 		{
 			name:        "new earlier 5h window after weekly reset allowed",
-			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, Deadline: now.Add(5 * time.Hour)},
+			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, CredentialVersion: 1, AccountID: "acct-1", Deadline: now.Add(5 * time.Hour)},
 			slack:       DefaultCodexAntiFlapSlack,
 			wantWithin:  false,
 			wantOutcome: CodexRestorationReady,
 		},
 		{
 			name:        "new later 7d window allowed",
-			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, Deadline: weeklyDeadline.Add(7 * 24 * time.Hour)},
+			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, CredentialVersion: 1, AccountID: "acct-1", Deadline: weeklyDeadline.Add(7 * 24 * time.Hour)},
 			slack:       DefaultCodexAntiFlapSlack,
 			wantWithin:  false,
 			wantOutcome: CodexRestorationReady,
 		},
 		{
 			name:        "new registration epoch allowed",
-			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 3, Deadline: weeklyDeadline},
+			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 3, CredentialVersion: 1, AccountID: "acct-1", Deadline: weeklyDeadline},
 			slack:       DefaultCodexAntiFlapSlack,
 			wantWithin:  false,
 			wantOutcome: CodexRestorationReady,
 		},
 		{
 			name:        "different auth id allowed",
-			current:     CodexQuotaEpoch{AuthID: "codex-2", RegistrationEpoch: 2, Deadline: weeklyDeadline},
+			current:     CodexQuotaEpoch{AuthID: "codex-2", RegistrationEpoch: 2, CredentialVersion: 1, AccountID: "acct-1", Deadline: weeklyDeadline},
 			slack:       DefaultCodexAntiFlapSlack,
 			wantWithin:  false,
 			wantOutcome: CodexRestorationReady,
 		},
 		{
 			name:        "negative slack clamps to zero",
-			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, Deadline: weeklyDeadline.Add(time.Second)},
+			current:     CodexQuotaEpoch{AuthID: "codex-1", RegistrationEpoch: 2, CredentialVersion: 1, AccountID: "acct-1", Deadline: weeklyDeadline.Add(time.Second)},
 			slack:       -time.Minute,
 			wantWithin:  false,
 			wantOutcome: CodexRestorationReady,
@@ -1006,6 +1020,55 @@ func TestCodexQuotaRecovery_EpochCAS(t *testing.T) {
 		updated, models, reset, errReset := mgr.ResetCodexQuotaIfEpochMatches(context.Background(), cand.Epoch, now)
 		if errReset != nil || reset || updated != nil || len(models) != 0 {
 			t.Fatalf("ResetCodexQuotaIfEpochMatches() = (%v, %v, %v, %v), want nil/nil/false/nil", updated, models, reset, errReset)
+		}
+	})
+
+	t.Run("AccountIDOrCredentialReplacementAbortsEvenWithSameRegEpochAndDeadline", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			mutate func(*Auth)
+		}{
+			{
+				name: "account_id_changed_via_update",
+				mutate: func(a *Auth) {
+					a.Metadata["account_id"] = "acct-codex-2"
+				},
+			},
+			{
+				name: "credentials_replaced_via_update",
+				mutate: func(a *Auth) {
+					a.Metadata["access_token"] = makeCodexTestJWT(fmt.Sprintf(`{"exp":%d}`, now.Add(48*time.Hour).Unix()))
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				mgr := NewManager(nil, nil, nil)
+				a := newEligibleCodexQuotaAuth("codex-cas-cred-"+tc.name, now, deadline, nil)
+				registered, errReg := mgr.Register(context.Background(), a)
+				if errReg != nil {
+					t.Fatalf("Register() error = %v", errReg)
+				}
+				cand, ok := CodexQuotaRecoveryCandidate(registered, now)
+				if !ok {
+					t.Fatal("expected initial candidate")
+				}
+
+				replaced := registered.Clone()
+				tc.mutate(replaced)
+				if _, errUpd := mgr.Update(context.Background(), replaced); errUpd != nil {
+					t.Fatalf("Update() error = %v", errUpd)
+				}
+
+				updated, models, reset, errReset := mgr.ResetCodexQuotaIfEpochMatches(context.Background(), cand.Epoch, now)
+				if errReset != nil || reset || updated != nil || len(models) != 0 {
+					t.Fatalf("ResetCodexQuotaIfEpochMatches() = (%v, %v, %v, %v), want nil/nil/false/nil", updated, models, reset, errReset)
+				}
+				live, _ := mgr.GetByID(a.ID)
+				if !live.Quota.Exceeded || !live.Unavailable {
+					t.Fatalf("updated credential cooldown was cleared by stale probe epoch: exceeded=%v unavailable=%v", live.Quota.Exceeded, live.Unavailable)
+				}
+			})
 		}
 	})
 
