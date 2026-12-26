@@ -1,0 +1,56 @@
+# 0006. Recover Codex quota early inside the proxy
+
+Status: Proposed
+Date: 2026-12-26
+Supersedes: none
+Amends: none
+
+## Context
+
+When a Codex Pro account reaches 100 percent of its weekly window, OpenAI returns HTTP 429 `"usage_limit_reached"` with a `resets_at` timestamp.
+CLIProxyAPI sets a `credential_quota` cooldown until `resets_at` and persists it in a `.cds` file.
+Twice in eight days, upstream quota reset 22 to 25 hours before `resets_at`, while the proxy kept rejecting every Codex model with local HTTP 429 `"model_cooldown"`.
+CLIProxyAPI has early quota restoration for Devin in `sdk/cliproxy/auth/conductor_refresh.go`, but none for Codex.
+The `/v8/management/credentials` response hides unexported `forceCooldownUntil` fields (`sdk/cliproxy/auth/cooldown_view.go`), so an external tool cannot safely distinguish ordinary quota cooldowns from force cooldowns.
+
+## Decisions
+
+### D1. Probe cooled Codex OAuth credentials inside the proxy and add a manual hubctl override
+
+Keep pure Codex recovery rules, `/backend-api/wham/usage` parsing via `moego/ojson`, and atomic epoch-CAS reset (`ResetCodexQuotaIfEpochMatches`) in standalone file `sdk/cliproxy/auth/codex_quota_recovery.go`.
+Run a hook-driven `codexQuotaRecoveryWorker` in standalone file `sdk/cliproxy/codex_quota_recovery.go` wired through `sdk/cliproxy/service.go` and `sdk/cliproxy/service_lifecycle.go`, disabled when `homeEnabled` is true, implementing `NeedsOriginalRequestOnResult() bool { return false }`, and using `helps.NewUtlsHTTPClient(ctx, cfg, auth, 0)` with zero post-connection timeout.
+Trigger probes only for active non-SIWC Codex OAuth quota cooldowns with valid outer `access_token`, `!RequiresSignIn`, and exact `https://chatgpt.com` base URL; require main `rate_limit` availability and zero exhausted `additional_rate_limits`; cap automatic resets to one per `QuotaEpoch` within symmetric `2m` slack; and release only the account-level quota wrap via `ReleaseCredentialQuota` without touching OAuth token JSON files or `credentialQuotaShadow` layers.
+Add `hubctl reset-cooldown [target] [--dry-run]` and active cooldown output in `hubctl status` (`scripts/mini-hub/hubctl.py`) calling existing `/v8/management/credentials` and `/v8/management/routing/cooldown/reset`.
+
+## Domain and effects
+
+Terms. QuotaEpoch, UsageProbe, EarlyQuotaRestoration
+
+```domain
+context QuotaRecovery
+agg CodexCredentialCooldown @ sdk/cliproxy/auth/codex_quota_recovery.go: QuotaState, ResetCodexQuotaIfEpochMatches -> QuotaCleared
+agg CodexRecoveryTracker @ sdk/cliproxy/codex_quota_recovery.go: ProbeSchedule, ReconcileCooldown -> ProbeScheduled
+inv QR1 CodexCredentialCooldown: automatic recovery clears only active non-SIWC Codex OAuth quota cooldowns and preserves shadows, auth, non-quota, and force cooldowns
+inv QR2 CodexRecoveryTracker: healthy pools emit zero upstream usage probes and at most one automatic reset occurs per quota epoch
+inv QR3 CodexCredentialCooldown: epoch CAS commits only when the credential epoch and force checks still pass under the mutation lock
+step fetchUsage : CodexRecoveryCandidate -> Eff<CodexUsageAPI.fetch, FetchError, RawUsageProbe>
+step commitReset : RestorationAction -> Eff<AuthManager.reset | Clock.now, PersistError, boolean>
+law L1 QR1 non-quota, SIWC, disabled, unauthorized, api-key, non-chatgpt, and force-shadow cooldowns stay untouched   check: prop codex-recovery-force-shadow
+law L2 QR2 healthy pools emit zero probes and each epoch auto-resets at most once   check: prop codex-recovery-anti-flap
+law L3 QR3 concurrent cooldown or force change aborts commitReset   check: prop codex-recovery-epoch-cas
+law L4 CodexUsageAPI uTLS usage client sets zero post-connection timeout   check: prop codex-recovery-no-post-connect-timeout
+rung R4
+```
+
+## Consequences
+
+Cooldowned Codex OAuth accounts recover within 5 minutes of an early upstream quota reset without operator intervention, and operators can clear stale cooldowns immediately with `hubctl reset-cooldown`.
+The fork diff stays isolated to two standalone Go files, 10 lines in `sdk/cliproxy/service*.go`, and `scripts/mini-hub/hubctl.py`, avoiding hot upstream cooldown files and keeping `ADR 0005` boot daemons unchanged.
+`CLIProxyAPIHome` can inherit the public SDK recovery rules directly through `go.mod`.
+Future upstream merges must preserve the 10-line lifecycle hook in `sdk/cliproxy/service.go` and `sdk/cliproxy/service_lifecycle.go`.
+
+## Alternatives considered
+
+- External Python `launchd` `StartInterval` runner calling `/v8/management/*`. Rejected because `/v8/management/credentials` hides unexported `forceCooldownUntil` fields, three external HTTP calls introduce a TOCTOU race, `api_tools.go` does not refresh Codex OAuth tokens, and a fourth boot daemon conflicts with `ADR 0005` (`BootDaemons.tla`).
+- Direct edits inside upstream `sdk/cliproxy/auth/conductor_refresh.go` and `conductor_cooldown.go` (mirroring Devin). Rejected because those 6,500-line upstream files churn on every release and raise merge conflict cost.
+- External CLIProxyAPI RPC plugin (`internal/pluginhost/`). Rejected because `pluginhost` has no cooldown-triggered background loop and `host.routing.reset_cooldown` has no epoch-CAS guard.
