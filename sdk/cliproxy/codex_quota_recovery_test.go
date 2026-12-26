@@ -554,6 +554,95 @@ func TestCodexQuotaRecoveryLifecycle(t *testing.T) {
 		}
 	})
 
+	t.Run("temporary_eligibility_block_reconsiders_after_expiry_without_probing_early", func(t *testing.T) {
+		cdsDir := t.TempDir()
+		cdsStore := coreauth.NewFileCooldownStateStore(cdsDir)
+		baseNow := time.Now().UTC().Truncate(time.Second)
+		quotaDeadline := baseNow.Add(8 * time.Hour)
+		retryRestrictionUntil := baseNow.Add(10 * time.Minute)
+		if err := cdsStore.Save(context.Background(), []coreauth.CooldownStateRecord{
+			{
+				Provider:                    "codex",
+				AuthID:                      "codex-temp-block.json",
+				Status:                      string(coreauth.StatusError),
+				NextRetryAfter:              quotaDeadline,
+				CredentialRetryAfter:        retryRestrictionUntil,
+				NonAuthCredentialRetryAfter: retryRestrictionUntil,
+				Reason:                      "credential_quota",
+				Quota: coreauth.QuotaState{
+					Exceeded:      true,
+					Reason:        "credential_quota",
+					NextRecoverAt: quotaDeadline,
+				},
+				UpdatedAt:              baseNow.Add(-2 * time.Hour),
+				ForceCooldownEvaluated: true,
+			},
+		}); err != nil {
+			t.Fatalf("seed cds: %v", err)
+		}
+		mgr := coreauth.NewManager(nil, nil, nil)
+		mgr.SetCooldownStateStore(cdsStore)
+		healthy := newTestCodexAuth("codex-temp-block.json", time.Time{}, baseNow)
+		if _, err := mgr.Register(context.Background(), healthy); err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		if err := mgr.RestoreCooldownStates(context.Background()); err != nil {
+			t.Fatalf("RestoreCooldownStates: %v", err)
+		}
+		svc := &Service{cfg: &config.Config{}, coreManager: mgr}
+		clock := newFakeClock(baseNow)
+		var calls atomic.Int32
+		probeDone := make(chan struct{}, 4)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		w := svc.startCodexQuotaRecoveryWithOptions(ctx, codexRecoveryOptions{
+			fetcher: &stubCodexUsageFetcher{fn: func(context.Context, *coreauth.Auth, time.Time) (codexUsageFetchResult, error) {
+				calls.Add(1)
+				defer func() { probeDone <- struct{}{} }()
+				return codexUsageFetchResult{snapshot: restoredCodexUsageSnapshot()}, nil
+			}},
+			nowFunc:  clock.Now,
+			newTimer: clock.NewTimer,
+		})
+		if w == nil {
+			t.Fatal("expected worker")
+		}
+		defer func() { _ = w.stop(context.Background()) }()
+
+		if gotDelay := clock.WaitArmed(t); gotDelay != 10*time.Minute {
+			t.Fatalf("expected reconsideration timer for 10m restriction expiry, got %s", gotDelay)
+		}
+		clock.Advance(5 * time.Minute)
+		syncWorker(t, w)
+		if calls.Load() != 0 {
+			t.Fatalf("expected 0 probes while temporary restriction is active, got %d", calls.Load())
+		}
+
+		clock.Advance(5 * time.Minute)
+		select {
+		case <-probeDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for probe after temporary restriction expired")
+		}
+		deadlineWait := time.Now().Add(2 * time.Second)
+		var got *coreauth.Auth
+		var ok bool
+		for time.Now().Before(deadlineWait) {
+			syncWorker(t, w)
+			got, ok = mgr.GetByID("codex-temp-block.json")
+			if ok && !got.Unavailable && !got.Quota.Exceeded {
+				break
+			}
+		}
+		if !ok || got.Unavailable || got.Quota.Exceeded {
+			t.Fatalf("expected recovery after temporary restriction expired, got unavailable=%t exceeded=%t", got.Unavailable, got.Quota.Exceeded)
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("expected exactly 1 probe after expiry, got %d", calls.Load())
+		}
+	})
+
 	t.Run("remove_and_manual_reset_prune_tracked_state", func(t *testing.T) {
 		mgr := coreauth.NewManager(nil, nil, nil)
 		baseNow := time.Now().UTC().Truncate(time.Second)

@@ -410,6 +410,33 @@ func TestCodexQuotaRecovery_ScopeBoundary(t *testing.T) {
 		})
 	}
 
+	t.Run("CodexQuotaRecoveryReconsiderAt", func(t *testing.T) {
+		shortBlock := now.Add(15 * time.Minute)
+		longerBlock := now.Add(30 * time.Minute)
+		quotaDeadline := now.Add(6 * time.Hour)
+
+		a := newEligibleCodexQuotaAuth("codex-reconsider", now, quotaDeadline, nil)
+		a.credentialRetryAfter = shortBlock
+		a.nonAuthCredentialRetryAfter = longerBlock
+		gotWake, ok := CodexQuotaRecoveryReconsiderAt(a, now)
+		if !ok || !gotWake.Equal(longerBlock) {
+			t.Fatalf("CodexQuotaRecoveryReconsiderAt() = (%v, %v), want (%v, true)", gotWake, ok, longerBlock)
+		}
+
+		tooClose := newEligibleCodexQuotaAuth("codex-reconsider-close", now, quotaDeadline, nil)
+		tooClose.credentialRetryAfter = quotaDeadline.Add(-DefaultCodexRecoveryMinRemaining)
+		if wake, ok := CodexQuotaRecoveryReconsiderAt(tooClose, now); ok {
+			t.Fatalf("expected false when <=2m remains after block expiry, got %v", wake)
+		}
+
+		permBlock := newEligibleCodexQuotaAuth("codex-reconsider-perm", now, quotaDeadline, nil)
+		permBlock.credentialRetryAfter = shortBlock
+		permBlock.LastError = &Error{HTTPStatus: http.StatusUnauthorized, Code: "unauthorized", Message: "401"}
+		if wake, ok := CodexQuotaRecoveryReconsiderAt(permBlock, now); ok {
+			t.Fatalf("expected false when permanent auth error is present, got %v", wake)
+		}
+	})
+
 	t.Run("ResetModelLessAuthQuota", func(t *testing.T) {
 		mgr := NewManager(nil, nil, nil)
 		cds := &controlledCooldownStore{}

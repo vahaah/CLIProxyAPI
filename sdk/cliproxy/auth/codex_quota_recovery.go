@@ -250,33 +250,44 @@ func isStrictChatGPTCodexURL(raw string) bool {
 	return true
 }
 
-func CodexQuotaRecoveryCandidate(auth *Auth, now time.Time) (CodexRecoveryCandidate, bool) {
+func isCodexQuotaRecoveryBaseEligible(auth *Auth, now time.Time) (time.Time, bool) {
 	if auth == nil || now.IsZero() || strings.TrimSpace(auth.ID) == "" {
-		return CodexRecoveryCandidate{}, false
+		return time.Time{}, false
 	}
 	if !strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
-		return CodexRecoveryCandidate{}, false
+		return time.Time{}, false
 	}
 	if auth.AuthKind() != AuthKindOAuth || IsCodexUseSIWC(auth) {
-		return CodexRecoveryCandidate{}, false
+		return time.Time{}, false
 	}
 	if auth.Disabled || auth.Status == StatusDisabled || auth.RequiresSignIn {
-		return CodexRecoveryCandidate{}, false
+		return time.Time{}, false
 	}
 	if !IsStrictChatGPTCodexBaseURL(auth) {
-		return CodexRecoveryCandidate{}, false
+		return time.Time{}, false
 	}
 	if _, ok := CodexUsageAccessToken(auth, now); !ok {
-		return CodexRecoveryCandidate{}, false
-	}
-	if hasCodexNonQuotaBlock(auth, now) || hasActiveCodexForceCooldown(auth, now) {
-		return CodexRecoveryCandidate{}, false
+		return time.Time{}, false
 	}
 	if !isEligibleCodexQuotaScope(auth) || auth.Quota.NextRecoverAt.IsZero() {
-		return CodexRecoveryCandidate{}, false
+		return time.Time{}, false
 	}
 	deadline := normalizeQuotaTimestamp(auth.Quota.NextRecoverAt)
 	if deadline.Sub(normalizeQuotaTimestamp(now)) <= DefaultCodexRecoveryMinRemaining {
+		return time.Time{}, false
+	}
+	return deadline, true
+}
+
+func CodexQuotaRecoveryCandidate(auth *Auth, now time.Time) (CodexRecoveryCandidate, bool) {
+	deadline, ok := isCodexQuotaRecoveryBaseEligible(auth, now)
+	if !ok {
+		return CodexRecoveryCandidate{}, false
+	}
+	if hasCodexPermanentNonQuotaBlock(auth) || hasCodexPermanentForceBlock(auth) {
+		return CodexRecoveryCandidate{}, false
+	}
+	if !codexActiveTimedBlockUntil(auth, now).IsZero() {
 		return CodexRecoveryCandidate{}, false
 	}
 	return CodexRecoveryCandidate{
@@ -291,11 +302,46 @@ func CodexQuotaRecoveryCandidate(auth *Auth, now time.Time) (CodexRecoveryCandid
 	}, true
 }
 
-func hasCodexNonQuotaBlock(auth *Auth, now time.Time) bool {
-	if auth.credentialRetryAfter.After(now) ||
-		auth.nonAuthCredentialRetryAfter.After(now) ||
-		auth.nonQuotaCooldownUntil.After(now) ||
-		hasUnauthorizedAuthFailure(auth) {
+// CodexQuotaRecoveryReconsiderAt returns the expiry instant of active timed blocks when quota remains recoverable after.
+func CodexQuotaRecoveryReconsiderAt(auth *Auth, now time.Time) (time.Time, bool) {
+	deadline, ok := isCodexQuotaRecoveryBaseEligible(auth, now)
+	if !ok {
+		return time.Time{}, false
+	}
+	if hasCodexPermanentNonQuotaBlock(auth) || hasCodexPermanentForceBlock(auth) {
+		return time.Time{}, false
+	}
+	blockUntil := normalizeQuotaTimestamp(codexActiveTimedBlockUntil(auth, now))
+	if blockUntil.IsZero() {
+		return time.Time{}, false
+	}
+	if deadline.Sub(blockUntil) <= DefaultCodexRecoveryMinRemaining {
+		return time.Time{}, false
+	}
+	return blockUntil, true
+}
+
+func codexActiveTimedBlockUntil(auth *Auth, now time.Time) time.Time {
+	var latest time.Time
+	for _, ts := range []time.Time{
+		auth.credentialRetryAfter,
+		auth.nonAuthCredentialRetryAfter,
+		auth.nonQuotaCooldownUntil,
+		auth.credQuotaForceUntil,
+		auth.forceCooldownUntil,
+		auth.quotaForceCooldownUntil,
+		effectiveAuthForceUntil(auth),
+		effectiveCredQuotaForceUntil(auth),
+	} {
+		if ts.After(now) && ts.After(latest) {
+			latest = ts
+		}
+	}
+	return latest
+}
+
+func hasCodexPermanentNonQuotaBlock(auth *Auth) bool {
+	if hasUnauthorizedAuthFailure(auth) {
 		return true
 	}
 	if auth.LastError != nil {
@@ -325,14 +371,7 @@ func hasCodexNonQuotaBlock(auth *Auth, now time.Time) bool {
 	return false
 }
 
-func hasActiveCodexForceCooldown(auth *Auth, now time.Time) bool {
-	if auth.credQuotaForceUntil.After(now) ||
-		auth.forceCooldownUntil.After(now) ||
-		auth.quotaForceCooldownUntil.After(now) ||
-		effectiveAuthForceUntil(auth).After(now) ||
-		effectiveCredQuotaForceUntil(auth).After(now) {
-		return true
-	}
+func hasCodexPermanentForceBlock(auth *Auth) bool {
 	if isForceCooldownError(auth.LastError) {
 		return true
 	}

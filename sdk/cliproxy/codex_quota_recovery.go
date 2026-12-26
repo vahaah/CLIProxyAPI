@@ -176,20 +176,21 @@ type codexProbeResult struct {
 
 type codexQuotaRecoveryWorker struct {
 	coreauth.NoopHook
-	service     *Service
-	opts        codexRecoveryOptions
-	cancel      context.CancelFunc
-	done        chan struct{}
-	wake        chan struct{}
-	results     chan codexProbeResult
-	syncCh      chan chan struct{}
-	removeHook  func()
-	pending     sync.Map
-	probesWG    sync.WaitGroup
-	nextProbeID uint64
-	inFlight    map[string]codexActiveProbe
-	states      map[string]*codexProbeState
-	resetEpochs map[string]coreauth.CodexQuotaEpoch
+	service      *Service
+	opts         codexRecoveryOptions
+	cancel       context.CancelFunc
+	done         chan struct{}
+	wake         chan struct{}
+	results      chan codexProbeResult
+	syncCh       chan chan struct{}
+	removeHook   func()
+	pending      sync.Map
+	probesWG     sync.WaitGroup
+	nextProbeID  uint64
+	inFlight     map[string]codexActiveProbe
+	states       map[string]*codexProbeState
+	reconsiderAt map[string]time.Time
+	resetEpochs  map[string]coreauth.CodexQuotaEpoch
 }
 
 func (s *Service) startCodexQuotaRecovery(ctx context.Context) *codexQuotaRecoveryWorker {
@@ -238,16 +239,17 @@ func (s *Service) startCodexQuotaRecoveryWithOptions(ctx context.Context, opts c
 
 	workerCtx, cancel := context.WithCancel(ctx)
 	w := &codexQuotaRecoveryWorker{
-		service:     s,
-		opts:        opts,
-		cancel:      cancel,
-		done:        make(chan struct{}),
-		wake:        make(chan struct{}, 1),
-		results:     make(chan codexProbeResult, 16),
-		syncCh:      make(chan chan struct{}, 1),
-		inFlight:    make(map[string]codexActiveProbe),
-		states:      make(map[string]*codexProbeState),
-		resetEpochs: make(map[string]coreauth.CodexQuotaEpoch),
+		service:      s,
+		opts:         opts,
+		cancel:       cancel,
+		done:         make(chan struct{}),
+		wake:         make(chan struct{}, 1),
+		results:      make(chan codexProbeResult, 16),
+		syncCh:       make(chan chan struct{}, 1),
+		inFlight:     make(map[string]codexActiveProbe),
+		states:       make(map[string]*codexProbeState),
+		reconsiderAt: make(map[string]time.Time),
+		resetEpochs:  make(map[string]coreauth.CodexQuotaEpoch),
 	}
 	w.removeHook = s.coreManager.AddHook(w)
 	s.codexQuotaRecovery = w
@@ -433,6 +435,11 @@ func (w *codexQuotaRecoveryWorker) reconcileAll(ctx context.Context, now time.Ti
 			w.cancelInFlight(id)
 		}
 	}
+	for id := range w.reconsiderAt {
+		if !seen[id] {
+			delete(w.reconsiderAt, id)
+		}
+	}
 	for id, lastReset := range w.resetEpochs {
 		if !seen[id] || now.After(lastReset.Deadline.Add(w.opts.antiFlapSlack)) {
 			delete(w.resetEpochs, id)
@@ -444,6 +451,7 @@ func (w *codexQuotaRecoveryWorker) reconcileID(ctx context.Context, id string, n
 	auth, found := w.service.coreManager.GetByID(id)
 	if !found || auth == nil {
 		w.dropState(id)
+		delete(w.reconsiderAt, id)
 		delete(w.resetEpochs, id)
 		return
 	}
@@ -460,13 +468,16 @@ func (w *codexQuotaRecoveryWorker) reconcileID(ctx context.Context, id string, n
 	cand, eligible := coreauth.CodexQuotaRecoveryCandidate(auth, now)
 	if !eligible || cand.Epoch.Deadline.Sub(now) <= w.opts.minRemaining {
 		w.dropState(id)
+		w.scheduleReconsideration(id, auth, now)
 		return
 	}
 
 	if lastReset, hasLast := w.resetEpochs[id]; hasLast && cand.Epoch.WithinResetWindow(lastReset, w.opts.antiFlapSlack) {
 		w.dropState(id)
+		delete(w.reconsiderAt, id)
 		return
 	}
+	delete(w.reconsiderAt, id)
 
 	token, _ := coreauth.CodexUsageAccessToken(auth, now)
 	authCfg := codexProbeAuthConfig{
@@ -527,6 +538,31 @@ func (w *codexQuotaRecoveryWorker) initialProbeAt(cooldownUpdatedAt, now time.Ti
 		return earliest
 	}
 	return now
+}
+
+func (w *codexQuotaRecoveryWorker) scheduleReconsideration(id string, auth *coreauth.Auth, now time.Time) {
+	wakeAt, ok := coreauth.CodexQuotaRecoveryReconsiderAt(auth, now)
+	if !ok {
+		delete(w.reconsiderAt, id)
+		return
+	}
+	deadline := auth.Quota.NextRecoverAt.UTC().Round(0)
+	if deadline.Sub(wakeAt) <= w.opts.minRemaining {
+		delete(w.reconsiderAt, id)
+		return
+	}
+	potentialEpoch := coreauth.CodexQuotaEpoch{
+		AuthID:            auth.ID,
+		RegistrationEpoch: auth.RegistrationEpoch,
+		CredentialVersion: auth.CredentialVersion,
+		AccountID:         coreauth.CodexUsageAccountID(auth),
+		Deadline:          deadline,
+	}
+	if lastReset, hasLast := w.resetEpochs[id]; hasLast && potentialEpoch.WithinResetWindow(lastReset, w.opts.antiFlapSlack) {
+		delete(w.reconsiderAt, id)
+		return
+	}
+	w.reconsiderAt[id] = wakeAt
 }
 
 func (w *codexQuotaRecoveryWorker) dropState(id string) {
@@ -655,6 +691,17 @@ func (w *codexQuotaRecoveryWorker) nextWakeAt() (time.Time, bool) {
 		}
 		if earliest.IsZero() || state.nextProbeAt.Before(earliest) {
 			earliest = state.nextProbeAt
+		}
+	}
+	for id, wakeAt := range w.reconsiderAt {
+		if wakeAt.IsZero() {
+			continue
+		}
+		if _, busy := w.inFlight[id]; busy {
+			continue
+		}
+		if earliest.IsZero() || wakeAt.Before(earliest) {
+			earliest = wakeAt
 		}
 	}
 	if earliest.IsZero() {
