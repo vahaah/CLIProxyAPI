@@ -71,6 +71,7 @@ opencode-hub
 muse-hub
 hubctl run <command> [args...]
 hubctl status
+hubctl reset-cooldown [target] [--dry-run]
 hubctl models
 hubctl mcp
 hubctl sync-clients
@@ -247,7 +248,13 @@ To stop the hub, run `hubctl stop`; to load it again, use `hubctl start`.
 To remove Tailscale serving for this port, run
 `tailscale serve --https=8317 off`. A rejected/revoked upstream grant needs a
 fresh `hubctl login` on the Mini. Expired quota should be allowed to recover
-naturally rather than repeatedly clearing cooldowns.
+naturally rather than repeatedly clearing cooldowns. When OpenAI resets a
+Codex account early, the proxy checks `/backend-api/wham/usage` every 5
+minutes only during active Codex quota cooldown (zero calls while healthy,
+at most one automatic clear per cooldown epoch, see
+[ADR 0006](docs/adr/0006-recover-codex-quota-early.md)), and `hubctl status`
+displays active cooldowns while `hubctl reset-cooldown` clears stale Codex
+quota cooldowns immediately.
 
 To update from upstream, fetch tags and merge a reviewed stable release into
 `mini-hub`, resolve conflicts, run `go test ./...` and the routing race tests,

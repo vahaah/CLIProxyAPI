@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "specs": ["docs/adr/0006-recover-codex-quota-early.md"],
+  "tests": [
+    "sdk/cliproxy/auth/codex_quota_recovery_test.go",
+    "sdk/cliproxy/codex_quota_recovery_test.go",
+    "scripts/mini-hub/test_mini_hub.py"
+  ],
+  "links": [
+    {"criterion": "QR-FORCE-SHADOW", "controls": ["codex-recovery-force-shadow", "codex-recovery-epoch-cas"]},
+    {"criterion": "QR-SCOPE-MODEL", "controls": ["codex-recovery-scope-boundary"]},
+    {"criterion": "QR-PERSIST-CDS", "controls": ["codex-recovery-persist-failure"]},
+    {"criterion": "QR-HOOK-LIFECYCLE", "controls": ["codex-recovery-lifecycle"]},
+    {"criterion": "QR-AUTH-EDGE", "controls": ["codex-recovery-auth-edge", "codex-recovery-no-post-connect-timeout"]},
+    {"criterion": "QR-PROBE-ERRORS", "controls": ["codex-recovery-probe-errors"]},
+    {"criterion": "QR-USAGE-EVAL", "controls": ["codex-recovery-usage-eval", "codex-recovery-anti-flap"]},
+    {"criterion": "QR-HUBCTL-EDGES", "controls": ["hubctl-reset-cooldown"]}
+  ],
+  "exemptions": [
+    {"control": "boot-system-daemon-install", "kind": "shared", "reason": "Verified by formal/boot-daemons-matrix.json for ADR 0005."},
+    {"control": "boot-staged-handoff", "kind": "shared", "reason": "Verified by formal/boot-daemons-matrix.json for ADR 0005."},
+    {"control": "boot-handoff-failures", "kind": "shared", "reason": "Verified by formal/boot-daemons-matrix.json for ADR 0005."},
+    {"control": "boot-handoff-serialized", "kind": "shared", "reason": "Verified by formal/boot-daemons-matrix.json for ADR 0005."},
+    {"control": "boot-park-rollback", "kind": "shared", "reason": "Verified by formal/boot-daemons-matrix.json for ADR 0005."},
+    {"control": "boot-retry-cleanup", "kind": "shared", "reason": "Verified by formal/boot-daemons-matrix.json for ADR 0005."},
+    {"control": "boot-plist-errors", "kind": "shared", "reason": "Verified by formal/boot-daemons-matrix.json for ADR 0005."},
+    {"control": "boot-interrupted-handoff", "kind": "shared", "reason": "Verified by formal/boot-daemons-matrix.json for ADR 0005."},
+    {"control": "boot-binary-plist", "kind": "shared", "reason": "Verified by formal/boot-daemons-matrix.json for ADR 0005."},
+    {"control": "boot-login-race", "kind": "shared", "reason": "Verified by formal/boot-daemons-matrix.json for ADR 0005."},
+    {"control": "boot-first-no-start", "kind": "shared", "reason": "Verified by formal/boot-daemons-matrix.json for ADR 0005."},
+    {"control": "boot-strict-exists", "kind": "shared", "reason": "Verified by formal/boot-daemons-matrix.json for ADR 0005."},
+    {"control": "boot-system-daemon-autodetect", "kind": "shared", "reason": "Verified by formal/boot-daemons-matrix.json for ADR 0005."},
+    {"control": "boot-hubctl-lifecycle", "kind": "shared", "reason": "Verified by formal/boot-daemons-matrix.json for ADR 0005."}
+  ]
+}

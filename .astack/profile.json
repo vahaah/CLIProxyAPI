@@ -2,5 +2,8 @@
   "merge": {
     "standingBases": ["mini-hub"],
     "requireChecks": true
+  },
+  "plan": {
+    "glossary": "formal/CONTEXT.md"
   }
 }

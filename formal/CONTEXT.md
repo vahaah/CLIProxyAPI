@@ -44,6 +44,23 @@ It selects the parser for the reset signals of that credential.
 **ColdSample** is a new session that goes to a credential with no fresh reset signal.
 Each such credential gets one sample in each observation window.
 
+# Quota recovery
+
+**QuotaEpoch** is the tuple of credential ID, registration epoch, and UTC cooldown deadline for one active Codex quota block.
+It prevents an early restoration from clearing a different cooldown or resetting the same deadline twice.
+_Avoid_: cooldown window, reset token
+_Code_: `sdk/cliproxy/auth/codex_quota_recovery.go:CodexQuotaEpoch`
+
+**UsageProbe** is a metadata-only `GET /backend-api/wham/usage` check sent for a Codex OAuth credential during an active **QuotaEpoch**.
+Healthy credentials emit zero probes and probes never call inference endpoints.
+_Avoid_: quota ping, cooldown check
+_Code_: `sdk/cliproxy/codex_quota_recovery.go:codexUsageFetcher`
+
+**EarlyQuotaRestoration** is an atomic clear of a Codex quota cooldown when a **UsageProbe** confirms upstream availability before the stored **QuotaEpoch** deadline passes.
+It leaves auth failures, non-quota cooldowns, and force cooldowns intact.
+_Avoid_: forced clear, cooldown bypass
+_Code_: `sdk/cliproxy/auth/codex_quota_recovery.go:ResetCodexQuotaIfEpochMatches`
+
 # Boot daemon lifecycle
 
 **BootService** is a launchd job under `/Library/LaunchDaemons` that runs before user login.

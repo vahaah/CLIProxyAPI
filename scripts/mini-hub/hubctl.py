@@ -7,6 +7,7 @@ import contextlib
 import errno
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -82,6 +83,7 @@ MUSE_NON_SESSION_SUBCOMMANDS = (
     "help",
 )
 CLIENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+AUTH_HEADER_SECRET_RE = re.compile(r"((?:authorization\s*[:=]\s*)?bearer\s+)\S+|(authorization\s*[:=]\s*)\S+", re.IGNORECASE)
 NON_CHAT_MODEL_RE = re.compile(r"(^|[-_])(image|video|tts)([-_.]|$)", re.IGNORECASE)
 TOML_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 TOML_MCP_SECTION_RE = re.compile(r'^\[mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))\]$')
@@ -522,6 +524,267 @@ def enable_websockets(credentials):
                 payload={"name": account["name"], "websockets": True}, method="PATCH")
         count += 1
     print(f"Upstream WebSockets enabled for {count} Codex account(s).")
+
+
+def parse_remaining_seconds(value):
+    if isinstance(value, bool) or value is None:
+        return 0
+    if isinstance(value, int):
+        return value if value > 0 else 0
+    if isinstance(value, float):
+        if not math.isfinite(value) or value <= 0:
+            return 0
+        return math.ceil(value)
+    return 0
+
+
+def format_duration_seconds(seconds):
+    total = parse_remaining_seconds(seconds)
+    if total >= 86400:
+        days, rem = divmod(total, 86400)
+        hours, rem = divmod(rem, 3600)
+        if hours:
+            return f"{days}d{hours}h"
+        minutes = rem // 60
+        if minutes:
+            return f"{days}d{minutes}m"
+        return f"{days}d"
+    if total >= 3600:
+        hours, rem = divmod(total, 3600)
+        minutes = rem // 60
+        return f"{hours}h{minutes}m" if minutes else f"{hours}h"
+    if total >= 60:
+        minutes, secs = divmod(total, 60)
+        return f"{minutes}m{secs}s" if secs else f"{minutes}m"
+    return f"{total}s"
+
+
+def account_display_name(account):
+    for field in ("name", "label", "id", "auth_index"):
+        value = str(account.get(field) or "").strip()
+        if value:
+            return value
+    return "unknown"
+
+
+def dedupe_account_cooldowns(entries):
+    has_credential_quota = any(
+        str(entry.get("scope") or "").strip().lower() == "credential"
+        and str(entry.get("reason") or "").strip().lower() == "credential_quota"
+        for entry in entries
+    )
+    if not has_credential_quota:
+        return list(entries)
+    return [
+        entry for entry in entries
+        if not (
+            str(entry.get("scope") or "").strip().lower() == "model"
+            and str(entry.get("reason") or "").strip().lower() == "credential_quota"
+        )
+    ]
+
+
+def format_account_cooldowns(files):
+    lines = []
+    accounts = [item for item in (files or []) if isinstance(item, dict)]
+    accounts.sort(key=lambda item: (
+        str(item.get("provider") or item.get("type") or "unknown").strip().lower(),
+        account_display_name(item).lower(),
+        str(item.get("auth_index") or "").strip().lower(),
+    ))
+    for account in accounts:
+        raw_cooldowns = account.get("cooldowns") or []
+        if not isinstance(raw_cooldowns, list):
+            continue
+        active = [
+            entry for entry in raw_cooldowns
+            if isinstance(entry, dict) and parse_remaining_seconds(entry.get("remaining_seconds")) > 0
+        ]
+        if not active:
+            continue
+        deduped = dedupe_account_cooldowns(active)
+        deduped.sort(key=lambda entry: (
+            0 if str(entry.get("scope") or "").strip().lower() == "credential" else 1,
+            str(entry.get("model_key") or "").strip().lower(),
+            str(entry.get("reason") or "").strip().lower(),
+        ))
+        provider = str(account.get("provider") or account.get("type") or "unknown").strip().lower() or "unknown"
+        name = account_display_name(account)
+        for entry in deduped:
+            scope = str(entry.get("scope") or "").strip().lower()
+            model_key = str(entry.get("model_key") or "").strip()
+            reason = str(entry.get("reason") or "").strip() or "unknown"
+            remaining = format_duration_seconds(entry.get("remaining_seconds"))
+            retry_at = entry.get("retry_at")
+            retry_text = retry_at.strip() if isinstance(retry_at, str) and retry_at.strip() else ""
+            details = [reason, f"{remaining} remaining"]
+            if retry_text:
+                details.append(f"until {retry_text}")
+            target_label = f"{provider} {name}"
+            if model_key and scope != "credential":
+                target_label += f" [{model_key}]"
+            lines.append(f"Cooldown: {target_label} ({', '.join(details)})")
+    return lines
+
+
+def active_codex_quota_cooldowns(account):
+    if not isinstance(account, dict):
+        return []
+    provider = str(account.get("provider") or account.get("type") or "").strip().lower()
+    if provider != "codex":
+        return []
+    if account.get("disabled") or str(account.get("status") or "").strip().lower() == "disabled":
+        return []
+    if not str(account.get("auth_index") or "").strip():
+        return []
+    cooldowns = account.get("cooldowns") or []
+    if not isinstance(cooldowns, list):
+        return []
+    return [
+        entry for entry in cooldowns
+        if isinstance(entry, dict)
+        and str(entry.get("reason") or "").strip().lower() in ("credential_quota", "quota")
+        and parse_remaining_seconds(entry.get("remaining_seconds")) > 0
+    ]
+
+
+def select_codex_reset_targets(files, target=None):
+    eligible = [
+        account for account in (files or [])
+        if isinstance(account, dict) and active_codex_quota_cooldowns(account)
+    ]
+    eligible.sort(key=lambda account: (
+        str(account.get("name") or "").strip().lower(),
+        str(account.get("id") or "").strip().lower(),
+        str(account.get("auth_index") or "").strip().lower(),
+    ))
+    if target is None:
+        return eligible
+    needle = target.strip().lower()
+    if not needle:
+        raise SystemExit(f"No active quota-cooled Codex account matched {target!r}.")
+    matched = []
+    for account in eligible:
+        exact_values = {
+            str(account.get(field) or "").strip().lower()
+            for field in ("name", "id", "email", "label", "auth_index")
+        }
+        exact_values.discard("")
+        if needle in exact_values:
+            matched.append(account)
+    if not matched:
+        matched = [
+            account for account in eligible
+            if any(
+                needle in str(account.get(field) or "").strip().lower()
+                for field in ("name", "id", "email", "label")
+            )
+        ]
+    if not matched:
+        raise SystemExit(f"No active quota-cooled Codex account matched {target!r}.")
+    if len(matched) > 1:
+        candidates = ", ".join(
+            f"{account_display_name(account)} (auth_index={str(account.get('auth_index') or '').strip()})"
+            for account in matched
+        )
+        raise SystemExit(
+            f"Ambiguous target {target!r} matched {len(matched)} active quota-cooled Codex accounts: {candidates}"
+        )
+    return matched
+
+
+def summarize_codex_quota_cooldowns(cooldowns):
+    parts = []
+    for entry in dedupe_account_cooldowns(cooldowns):
+        scope = str(entry.get("scope") or "").strip().lower()
+        model_key = str(entry.get("model_key") or "").strip()
+        reason = str(entry.get("reason") or "").strip() or "quota"
+        remaining = format_duration_seconds(entry.get("remaining_seconds"))
+        detail = f"{reason} {remaining} remaining"
+        if model_key and scope != "credential":
+            detail = f"{model_key}: {detail}"
+        parts.append(detail)
+    return ", ".join(parts)
+
+
+def sanitize_error_message(error, credentials):
+    if isinstance(error, urllib.error.HTTPError):
+        message = f"HTTP {error.code} {error.reason}".strip()
+    elif isinstance(error, urllib.error.URLError):
+        message = f"URL error: {error.reason}"
+    else:
+        message = str(error) or type(error).__name__
+    message = AUTH_HEADER_SECRET_RE.sub(
+        lambda match: (match.group(1) or match.group(2)) + "[REDACTED]",
+        message,
+    )
+    secret_values = []
+    if isinstance(credentials, dict):
+        for key in ("management_key", "api_key"):
+            value = credentials.get(key)
+            if isinstance(value, str) and value:
+                secret_values.append(value)
+        client_keys = credentials.get("client_keys")
+        if isinstance(client_keys, dict):
+            for value in client_keys.values():
+                if isinstance(value, str) and value:
+                    secret_values.append(value)
+    for secret in sorted(set(secret_values), key=len, reverse=True):
+        message = message.replace(secret, "[REDACTED]")
+    return message
+
+
+def reset_codex_cooldowns(credentials, target=None, dry_run=False):
+    try:
+        accounts = request("/v8/management/credentials", credentials["management_key"])
+    except Exception as error:
+        if isinstance(error, urllib.error.HTTPError):
+            with contextlib.suppress(Exception):
+                error.close()
+        raise SystemExit(f"Failed to list credentials: {sanitize_error_message(error, credentials)}")
+    files = accounts.get("files") or [] if isinstance(accounts, dict) else []
+    targets = select_codex_reset_targets(files, target=target)
+    if not targets:
+        print("No active Codex quota cooldowns to reset.")
+        return 0
+    if dry_run:
+        for account in targets:
+            name = account_display_name(account)
+            auth_index = str(account.get("auth_index") or "").strip()
+            summary = summarize_codex_quota_cooldowns(active_codex_quota_cooldowns(account))
+            print(f"[dry-run] Would reset Codex cooldown: {name} (auth_index={auth_index}; {summary})")
+        return 0
+    succeeded = []
+    failed = []
+    for account in targets:
+        name = account_display_name(account)
+        auth_index = str(account.get("auth_index") or "").strip()
+        try:
+            response = request(
+                "/v8/management/routing/cooldown/reset",
+                credentials["management_key"],
+                payload={"auth_index": auth_index},
+                method="POST",
+            )
+        except Exception as error:
+            if isinstance(error, urllib.error.HTTPError):
+                with contextlib.suppress(Exception):
+                    error.close()
+            reason = sanitize_error_message(error, credentials)
+            failed.append((name, auth_index, reason))
+            print(f"Failed to reset Codex cooldown: {name} (auth_index={auth_index}): {reason}", file=sys.stderr)
+            continue
+        models = response.get("models") if isinstance(response, dict) and isinstance(response.get("models"), list) else []
+        succeeded.append((name, auth_index, models))
+        if models:
+            print(f"Reset Codex cooldown: {name} (auth_index={auth_index}, models={len(models)})")
+        else:
+            print(f"Reset Codex cooldown: {name} (auth_index={auth_index})")
+    if failed:
+        print(f"Reset summary: {len(succeeded)} succeeded, {len(failed)} failed.", file=sys.stderr)
+        raise SystemExit(1)
+    print(f"Reset Codex cooldowns for {len(succeeded)} account(s).")
+    return len(succeeded)
 
 
 def resolve_executable(name):
@@ -1373,6 +1636,10 @@ def main():
     revoke = sub.add_parser("revoke-client")
     revoke.add_argument("name", help="named client to revoke from access.api-keys")
 
+    reset_cd = sub.add_parser("reset-cooldown", help="clear active Codex quota cooldowns via management API")
+    reset_cd.add_argument("target", nargs="?", help="optional Codex account name, id, email, label, or auth_index")
+    reset_cd.add_argument("--dry-run", action="store_true", help="show matching cooled Codex accounts without resetting")
+
     run_cmd = sub.add_parser("run", help="run any command with hub environment variables for all providers")
     run_cmd.add_argument("command", nargs=argparse.REMAINDER, help="command and arguments to run")
 
@@ -1450,11 +1717,14 @@ def main():
             print("Model providers:", summary)
         if credentials:
             accounts = request("/v8/management/credentials", credentials["management_key"])
-            counts = Counter((item.get("provider") or item.get("type") or "unknown", "disabled" if item.get("disabled") else "enabled") for item in accounts.get("files", []))
+            files = accounts.get("files") or [] if isinstance(accounts, dict) else []
+            counts = Counter((item.get("provider") or item.get("type") or "unknown", "disabled" if item.get("disabled") else "enabled") for item in files)
             for (provider, state), count in sorted(counts.items()):
                 print(f"Accounts: {provider} {state}={count}")
             if not counts:
                 print("Accounts: none; run hubctl login <provider>")
+            for line in format_account_cooldowns(files):
+                print(line)
             named = credentials.get("client_keys") or {}
             if named:
                 print("Named clients:", ", ".join(sorted(named)))
@@ -1494,6 +1764,8 @@ def main():
         subprocess.run(command, check=True)
     elif args.action == "enable-websockets":
         enable_websockets(credentials)
+    elif args.action == "reset-cooldown":
+        reset_codex_cooldowns(credentials, target=args.target, dry_run=args.dry_run)
     elif args.action == "clients":
         list_named_clients(credentials)
     elif args.action == "revoke-client":

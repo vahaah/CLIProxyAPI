@@ -13,6 +13,7 @@ import tempfile
 import types
 import unittest
 from unittest.mock import patch
+import urllib.error
 import xml.parsers.expat
 
 
@@ -3073,6 +3074,592 @@ class MiniHubHelpersTest(unittest.TestCase):
                 serve_run_cmds,
                 [["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "serve", "--bg", "--https=8317", HUBCTL.LOCAL_URL]],
             )
+
+    def test_hubctl_reset_cooldown_and_status_cooldowns(self):
+        """[control:hubctl-reset-cooldown]"""
+        mgmt_key = "secret-mgmt-key-999"
+        api_key = "secret-api-key-888"
+        raw_status_secret = "raw-status-secret-777"
+
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config = home / ".config/cliproxyapi-mini"
+            state = home / ".local/share/cliproxyapi-mini"
+            config.mkdir(parents=True)
+            state.mkdir(parents=True)
+            (config / "client.json").write_text(json.dumps({
+                "base_url": "https://mini.tailnet.ts.net:8317",
+                "api_key": api_key,
+                "client_name": "macbook",
+            }))
+
+            with self.subTest("status without secrets.json skips management api"):
+                calls = []
+
+                def client_only_request(path, key, base=HUBCTL.LOCAL_URL, payload=None, method=None):
+                    calls.append((path, key, base, payload, method))
+                    if path == "/v1/models":
+                        return {"data": [{"id": "gpt-5.4", "owned_by": "openai"}]}
+                    raise AssertionError(f"unexpected request on client machine: {path}")
+
+                out = io.StringIO()
+                with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state), \
+                        patch.object(HUBCTL, "request", side_effect=client_only_request), \
+                        patch.object(sys, "argv", ["hubctl", "status"]), \
+                        contextlib.redirect_stdout(out):
+                    HUBCTL.main()
+
+                output = out.getvalue()
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0][0], "/v1/models")
+                self.assertIn("Endpoint: https://mini.tailnet.ts.net:8317", output)
+                self.assertNotIn("Accounts:", output)
+                self.assertNotIn("Cooldown:", output)
+                self.assertNotIn(api_key, output)
+
+            with self.subTest("reset-cooldown without secrets.json fails with parser error and zero calls"):
+                for argv in (["hubctl", "reset-cooldown"], ["hubctl", "reset-cooldown", "--dry-run"]):
+                    calls = []
+                    err = io.StringIO()
+                    with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state), \
+                            patch.object(HUBCTL, "request", side_effect=lambda *a, **kw: calls.append((a, kw))), \
+                            patch.object(sys, "argv", argv), \
+                            contextlib.redirect_stderr(err):
+                        with self.assertRaises(SystemExit) as ctx:
+                            HUBCTL.main()
+                    self.assertEqual(ctx.exception.code, 2)
+                    self.assertIn("this command runs on the Mini hub", err.getvalue())
+                    self.assertEqual(calls, [])
+
+            (config / "secrets.json").write_text(json.dumps({
+                "api_key": api_key,
+                "management_key": mgmt_key,
+                "remote_url": "https://mini.tailnet.ts.net:8317",
+            }))
+
+            with self.subTest("status with secrets.json prints healthy status cleanly and shows all-provider cooldowns"):
+                healthy_files = [
+                    {"name": "codex-ok.json", "provider": "codex", "auth_index": "idx-ok", "disabled": False, "cooldowns": []},
+                    {"name": "claude-null.json", "provider": "claude", "auth_index": "idx-cl", "disabled": False, "cooldowns": None},
+                ]
+
+                def healthy_request(path, key, base=HUBCTL.LOCAL_URL, payload=None, method=None):
+                    if path == "/v1/models":
+                        return {"data": [{"id": "gpt-5.4", "owned_by": "openai"}]}
+                    if path == "/v8/management/credentials":
+                        return {"files": healthy_files}
+                    raise AssertionError(path)
+
+                healthy_out = io.StringIO()
+                with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state), \
+                        patch.object(HUBCTL, "request", side_effect=healthy_request), \
+                        patch.object(sys, "argv", ["hubctl", "status"]), \
+                        contextlib.redirect_stdout(healthy_out):
+                    HUBCTL.main()
+                self.assertIn("Accounts: codex enabled=1", healthy_out.getvalue())
+                self.assertNotIn("Cooldown:", healthy_out.getvalue())
+
+                cooled_files = [
+                    {
+                        "name": "codex-pro.json",
+                        "provider": "codex",
+                        "auth_index": "idx-pro",
+                        "disabled": False,
+                        "status_message": raw_status_secret,
+                        "cooldowns": [
+                            {
+                                "scope": "credential",
+                                "reason": "credential_quota",
+                                "retry_at": "2026-12-26T22:03:54Z",
+                                "remaining_seconds": 46920,
+                            },
+                            {
+                                "scope": "model",
+                                "model_key": "gpt-5.4",
+                                "reason": "credential_quota",
+                                "retry_at": "2026-12-26T22:03:54Z",
+                                "remaining_seconds": 46920,
+                            },
+                            {
+                                "scope": "model",
+                                "model_key": "gpt-5.3-codex",
+                                "reason": "credential_quota",
+                                "retry_at": "2026-12-26T22:03:54Z",
+                                "remaining_seconds": 46920,
+                            },
+                            {
+                                "scope": "model",
+                                "model_key": "gpt-4.5",
+                                "reason": "model_not_supported",
+                                "remaining_seconds": 300,
+                            },
+                        ],
+                    },
+                    {
+                        "name": "claude-work.json",
+                        "provider": "claude",
+                        "auth_index": "idx-claude",
+                        "disabled": False,
+                        "status_message": raw_status_secret,
+                        "cooldowns": [
+                            {
+                                "scope": "model",
+                                "model_key": "claude-opus-4-6",
+                                "reason": "quota",
+                                "retry_at": "2026-12-26T11:17:00Z",
+                                "remaining_seconds": 900,
+                            },
+                            {
+                                "scope": "model",
+                                "model_key": "claude-sonnet-4-6",
+                                "reason": "quota",
+                                "remaining_seconds": 0,
+                            },
+                            {
+                                "scope": "model",
+                                "model_key": "claude-bad-str",
+                                "reason": "quota",
+                                "remaining_seconds": "900",
+                            },
+                            {
+                                "scope": "model",
+                                "model_key": "claude-bad-bool",
+                                "reason": "quota",
+                                "remaining_seconds": True,
+                            },
+                        ],
+                    },
+                    {
+                        "name": "gemini-null.json",
+                        "provider": "gemini",
+                        "auth_index": "idx-gem",
+                        "disabled": False,
+                        "cooldowns": None,
+                    },
+                ]
+                status_calls = []
+
+                def cooled_request(path, key, base=HUBCTL.LOCAL_URL, payload=None, method=None):
+                    status_calls.append(path)
+                    if path == "/v1/models":
+                        return {"data": [{"id": "gpt-5.4", "owned_by": "openai"}]}
+                    if path == "/v8/management/credentials":
+                        return {"files": cooled_files}
+                    raise AssertionError(path)
+
+                cooled_out = io.StringIO()
+                with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state), \
+                        patch.object(HUBCTL, "request", side_effect=cooled_request), \
+                        patch.object(sys, "argv", ["hubctl", "status"]), \
+                        contextlib.redirect_stdout(cooled_out):
+                    HUBCTL.main()
+
+                output = cooled_out.getvalue()
+                lines = output.splitlines()
+                self.assertEqual(status_calls.count("/v8/management/credentials"), 1)
+                expected_claude = "Cooldown: claude claude-work.json [claude-opus-4-6] (quota, 15m remaining, until 2026-12-26T11:17:00Z)"
+                expected_codex = "Cooldown: codex codex-pro.json (credential_quota, 13h2m remaining, until 2026-12-26T22:03:54Z)"
+                expected_distinct_model = "Cooldown: codex codex-pro.json [gpt-4.5] (model_not_supported, 5m remaining)"
+                self.assertIn(expected_claude, lines)
+                self.assertIn(expected_codex, lines)
+                self.assertIn(expected_distinct_model, lines)
+                self.assertEqual(sum(1 for line in lines if line.startswith("Cooldown:")), 3)
+                cooldown_block = "\n".join(line for line in lines if line.startswith("Cooldown:"))
+                self.assertNotIn("gpt-5.4", cooldown_block)
+                self.assertNotIn("gpt-5.3-codex", output)
+                self.assertNotIn("claude-sonnet-4-6", output)
+                self.assertNotIn("claude-bad-str", output)
+                self.assertNotIn("claude-bad-bool", output)
+                last_account_idx = max(i for i, line in enumerate(lines) if line.startswith("Accounts:"))
+                first_cooldown_idx = min(i for i, line in enumerate(lines) if line.startswith("Cooldown:"))
+                self.assertEqual(first_cooldown_idx, last_account_idx + 1)
+                for secret in (mgmt_key, api_key, raw_status_secret):
+                    self.assertNotIn(secret, output)
+
+            with self.subTest("reset-cooldown with no target and zero eligible codex accounts exits 0 with 0 posts"):
+                ineligible_pool = [
+                    {"name": "codex-healthy.json", "provider": "codex", "auth_index": "idx-h", "disabled": False, "cooldowns": []},
+                    {"name": "codex-null.json", "provider": "codex", "auth_index": "idx-n", "disabled": False, "cooldowns": None},
+                    {
+                        "name": "codex-transient.json",
+                        "provider": "codex",
+                        "auth_index": "idx-t",
+                        "disabled": False,
+                        "cooldowns": [{"scope": "credential", "reason": "transient_rate_limit", "remaining_seconds": 300}],
+                    },
+                    {
+                        "name": "claude-quota.json",
+                        "provider": "claude",
+                        "auth_index": "idx-cl",
+                        "disabled": False,
+                        "cooldowns": [{"scope": "credential", "reason": "credential_quota", "remaining_seconds": 600}],
+                    },
+                ]
+                posts = []
+
+                def no_target_request(path, key, base=HUBCTL.LOCAL_URL, payload=None, method=None):
+                    if path == "/v8/management/credentials":
+                        return {"files": ineligible_pool}
+                    posts.append((path, payload, method))
+                    return {"status": "ok"}
+
+                out = io.StringIO()
+                with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state), \
+                        patch.object(HUBCTL, "request", side_effect=no_target_request), \
+                        patch.object(sys, "argv", ["hubctl", "reset-cooldown"]), \
+                        contextlib.redirect_stdout(out):
+                    HUBCTL.main()
+
+                self.assertEqual(out.getvalue().strip(), "No active Codex quota cooldowns to reset.")
+                self.assertEqual(posts, [])
+
+            mixed_pool = [
+                {
+                    "id": "codex-beta-id",
+                    "name": "codex-beta.json",
+                    "email": "beta@example.com",
+                    "label": "Team Beta",
+                    "provider": "codex",
+                    "auth_index": "idx-beta",
+                    "disabled": False,
+                    "cooldowns": [
+                        {"scope": "model", "model_key": "gpt-5.4", "reason": "quota", "remaining_seconds": 1800},
+                    ],
+                },
+                {
+                    "id": "codex-alpha-id",
+                    "name": "codex-alpha.json",
+                    "email": "alpha@example.com",
+                    "label": "Team Alpha",
+                    "provider": "codex",
+                    "auth_index": "idx-alpha",
+                    "disabled": False,
+                    "cooldowns": [
+                        {"scope": "credential", "reason": "credential_quota", "remaining_seconds": 46920},
+                        {"scope": "model", "model_key": "gpt-5.4", "reason": "credential_quota", "remaining_seconds": 46920},
+                    ],
+                },
+                {
+                    "id": "codex-alpha-bak-id",
+                    "name": "codex-alpha.json.bak",
+                    "provider": "codex",
+                    "auth_index": "idx-alpha-bak",
+                    "disabled": True,
+                    "cooldowns": [
+                        {"scope": "credential", "reason": "credential_quota", "remaining_seconds": 3600},
+                    ],
+                },
+                {
+                    "name": "codex-no-index.json",
+                    "provider": "codex",
+                    "auth_index": "   ",
+                    "disabled": False,
+                    "cooldowns": [
+                        {"scope": "credential", "reason": "credential_quota", "remaining_seconds": 3600},
+                    ],
+                },
+                {
+                    "name": "codex-null.json",
+                    "provider": "codex",
+                    "auth_index": "idx-null",
+                    "disabled": False,
+                    "cooldowns": None,
+                },
+                {
+                    "name": "codex-transient.json",
+                    "provider": "codex",
+                    "auth_index": "idx-transient",
+                    "disabled": False,
+                    "cooldowns": [
+                        {"scope": "credential", "reason": "transient_rate_limit", "remaining_seconds": 600},
+                    ],
+                },
+                {
+                    "name": "codex-healthy.json",
+                    "provider": "codex",
+                    "auth_index": "idx-healthy",
+                    "disabled": False,
+                    "cooldowns": [
+                        {"scope": "credential", "reason": "credential_quota", "remaining_seconds": 0},
+                    ],
+                },
+                {
+                    "name": "claude-cooled.json",
+                    "provider": "claude",
+                    "auth_index": "idx-claude",
+                    "disabled": False,
+                    "cooldowns": [
+                        {"scope": "credential", "reason": "credential_quota", "remaining_seconds": 7200},
+                    ],
+                },
+            ]
+
+            with self.subTest("reset-cooldown --dry-run lists eligible codex accounts with 0 posts"):
+                posts = []
+
+                def dry_run_request(path, key, base=HUBCTL.LOCAL_URL, payload=None, method=None):
+                    if path == "/v8/management/credentials":
+                        return {"files": mixed_pool}
+                    posts.append((path, payload, method))
+                    return {"status": "ok"}
+
+                out = io.StringIO()
+                with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state), \
+                        patch.object(HUBCTL, "request", side_effect=dry_run_request), \
+                        patch.object(sys, "argv", ["hubctl", "reset-cooldown", "--dry-run"]), \
+                        contextlib.redirect_stdout(out):
+                    HUBCTL.main()
+
+                output = out.getvalue()
+                self.assertEqual(posts, [])
+                self.assertIn("[dry-run] Would reset Codex cooldown: codex-alpha.json (auth_index=idx-alpha; credential_quota 13h2m remaining)", output)
+                self.assertIn("[dry-run] Would reset Codex cooldown: codex-beta.json (auth_index=idx-beta; gpt-5.4: quota 30m remaining)", output)
+                self.assertNotIn("claude-cooled.json", output)
+                self.assertNotIn("codex-alpha.json.bak", output)
+                self.assertNotIn("codex-transient.json", output)
+                self.assertNotIn("codex-no-index.json", output)
+                self.assertNotIn(mgmt_key, output)
+
+            with self.subTest("reset-cooldown with no target resets only eligible enabled codex quota accounts"):
+                posts = []
+
+                def reset_all_request(path, key, base=HUBCTL.LOCAL_URL, payload=None, method=None):
+                    self.assertEqual(key, mgmt_key)
+                    if path == "/v8/management/credentials":
+                        return {"files": mixed_pool}
+                    posts.append((path, payload, method))
+                    return {"status": "ok", "auth_index": payload["auth_index"], "models": ["gpt-5.4"]}
+
+                out = io.StringIO()
+                with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state), \
+                        patch.object(HUBCTL, "request", side_effect=reset_all_request), \
+                        patch.object(sys, "argv", ["hubctl", "reset-cooldown"]), \
+                        contextlib.redirect_stdout(out):
+                    HUBCTL.main()
+
+                self.assertEqual(posts, [
+                    ("/v8/management/routing/cooldown/reset", {"auth_index": "idx-alpha"}, "POST"),
+                    ("/v8/management/routing/cooldown/reset", {"auth_index": "idx-beta"}, "POST"),
+                ])
+                self.assertIn("codex-alpha.json", out.getvalue())
+                self.assertIn("codex-beta.json", out.getvalue())
+                self.assertNotIn(mgmt_key, out.getvalue())
+                self.assertNotIn(api_key, out.getvalue())
+
+            with self.subTest("reset-cooldown explicit target matches exact before substring"):
+                exact_vs_prefix_pool = [
+                    {
+                        "id": "id-1",
+                        "name": "codex-pro.json",
+                        "email": "pro@example.com",
+                        "label": "Pro Primary",
+                        "provider": "codex",
+                        "auth_index": "IDX-PRO-1",
+                        "disabled": False,
+                        "cooldowns": [{"scope": "credential", "reason": "credential_quota", "remaining_seconds": 3600}],
+                    },
+                    {
+                        "id": "id-2",
+                        "name": "codex-pro.json.backup",
+                        "email": "backup@example.com",
+                        "label": "Pro Backup",
+                        "provider": "codex",
+                        "auth_index": "IDX-PRO-2",
+                        "disabled": False,
+                        "cooldowns": [{"scope": "credential", "reason": "credential_quota", "remaining_seconds": 3600}],
+                    },
+                ]
+                for target_arg, expected_index in (
+                    ("CODEX-PRO.JSON", "IDX-PRO-1"),
+                    ("idx-pro-2", "IDX-PRO-2"),
+                    ("PRO@EXAMPLE.COM", "IDX-PRO-1"),
+                    ("Pro Primary", "IDX-PRO-1"),
+                    ("backup", "IDX-PRO-2"),
+                ):
+                    posts = []
+
+                    def targeted_request(path, key, base=HUBCTL.LOCAL_URL, payload=None, method=None):
+                        if path == "/v8/management/credentials":
+                            return {"files": exact_vs_prefix_pool}
+                        posts.append((path, payload, method))
+                        return {"status": "ok", "auth_index": payload["auth_index"], "models": []}
+
+                    with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state), \
+                            patch.object(HUBCTL, "request", side_effect=targeted_request), \
+                            patch.object(sys, "argv", ["hubctl", "reset-cooldown", target_arg]), \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        HUBCTL.main()
+                    self.assertEqual(
+                        posts,
+                        [("/v8/management/routing/cooldown/reset", {"auth_index": expected_index}, "POST")],
+                        target_arg,
+                    )
+
+            with self.subTest("reset-cooldown ambiguous target fails closed with 0 posts including dry-run"):
+                for extra in ([], ["--dry-run"]):
+                    posts = []
+
+                    def ambig_request(path, key, base=HUBCTL.LOCAL_URL, payload=None, method=None):
+                        if path == "/v8/management/credentials":
+                            return {"files": mixed_pool}
+                        posts.append((path, payload, method))
+                        return {"status": "ok"}
+
+                    with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state), \
+                            patch.object(HUBCTL, "request", side_effect=ambig_request), \
+                            patch.object(sys, "argv", ["hubctl", "reset-cooldown", "codex-", *extra]):
+                        with self.assertRaises(SystemExit) as ctx:
+                            HUBCTL.main()
+                    msg = str(ctx.exception)
+                    self.assertIn("codex-alpha.json", msg)
+                    self.assertIn("idx-alpha", msg)
+                    self.assertIn("codex-beta.json", msg)
+                    self.assertIn("idx-beta", msg)
+                    self.assertEqual(posts, [])
+
+                duplicate_label_pool = [
+                    {
+                        "name": "codex-one.json",
+                        "label": "SharedLabel",
+                        "type": "codex",
+                        "auth_index": "idx-one",
+                        "disabled": False,
+                        "cooldowns": [{"scope": "credential", "reason": "credential_quota", "remaining_seconds": 3600}],
+                    },
+                    {
+                        "name": "codex-two.json",
+                        "label": "sharedlabel",
+                        "type": "codex",
+                        "auth_index": "idx-two",
+                        "disabled": False,
+                        "cooldowns": [{"scope": "credential", "reason": "credential_quota", "remaining_seconds": 3600}],
+                    },
+                ]
+                with self.assertRaises(SystemExit) as ctx:
+                    HUBCTL.select_codex_reset_targets(duplicate_label_pool, target="sharedlabel")
+                self.assertIn("codex-one.json", str(ctx.exception))
+                self.assertIn("codex-two.json", str(ctx.exception))
+
+            with self.subTest("reset-cooldown zero-match target fails closed with 0 posts including dry-run"):
+                for missing_target in ("missing-account", "claude-cooled.json", "codex-healthy.json", "codex-transient.json"):
+                    for extra in ([], ["--dry-run"]):
+                        posts = []
+
+                        def zero_request(path, key, base=HUBCTL.LOCAL_URL, payload=None, method=None):
+                            if path == "/v8/management/credentials":
+                                return {"files": mixed_pool}
+                            posts.append((path, payload, method))
+                            return {"status": "ok"}
+
+                        with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state), \
+                                patch.object(HUBCTL, "request", side_effect=zero_request), \
+                                patch.object(sys, "argv", ["hubctl", "reset-cooldown", missing_target, *extra]):
+                            with self.assertRaises(SystemExit) as ctx:
+                                HUBCTL.main()
+                        self.assertIn(missing_target, str(ctx.exception))
+                        self.assertEqual(posts, [])
+
+            with self.subTest("reset-cooldown blank explicit target fails closed with 0 posts including dry-run"):
+                for blank_target in ("", "   "):
+                    for extra in ([], ["--dry-run"]):
+                        posts = []
+
+                        def blank_request(path, key, base=HUBCTL.LOCAL_URL, payload=None, method=None):
+                            if path == "/v8/management/credentials":
+                                return {"files": mixed_pool}
+                            posts.append((path, payload, method))
+                            return {"status": "ok"}
+
+                        with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state), \
+                                patch.object(HUBCTL, "request", side_effect=blank_request), \
+                                patch.object(sys, "argv", ["hubctl", "reset-cooldown", blank_target, *extra]):
+                            with self.assertRaises(SystemExit) as ctx:
+                                HUBCTL.main()
+                        self.assertIn(repr(blank_target), str(ctx.exception))
+                        self.assertEqual(posts, [])
+
+            with self.subTest("reset-cooldown mid-batch HTTP 500/404 reports partial results and redacts secrets"):
+                batch_pool = [
+                    {
+                        "name": "codex-1.json",
+                        "provider": "codex",
+                        "auth_index": "idx-1",
+                        "disabled": False,
+                        "cooldowns": [{"scope": "credential", "reason": "credential_quota", "remaining_seconds": 3600}],
+                    },
+                    {
+                        "name": "codex-2.json",
+                        "provider": "codex",
+                        "auth_index": "idx-2",
+                        "disabled": False,
+                        "cooldowns": [{"scope": "credential", "reason": "credential_quota", "remaining_seconds": 3600}],
+                    },
+                    {
+                        "name": "codex-3.json",
+                        "provider": "codex",
+                        "auth_index": "idx-3",
+                        "disabled": False,
+                        "cooldowns": [{"scope": "credential", "reason": "credential_quota", "remaining_seconds": 3600}],
+                    },
+                ]
+                seen_posts = []
+
+                def partial_fail_request(path, key, base=HUBCTL.LOCAL_URL, payload=None, method=None):
+                    if path == "/v8/management/credentials":
+                        return {"files": batch_pool}
+                    seen_posts.append(payload["auth_index"])
+                    if payload["auth_index"] == "idx-2":
+                        raise urllib.error.HTTPError(
+                            HUBCTL.LOCAL_URL + path,
+                            500,
+                            f"Internal Error Authorization: Bearer {mgmt_key} {api_key}",
+                            {"Authorization": "Bearer " + mgmt_key},
+                            io.BytesIO(b'{"error": "boom"}'),
+                        )
+                    if payload["auth_index"] == "idx-3":
+                        raise urllib.error.HTTPError(
+                            HUBCTL.LOCAL_URL + path,
+                            404,
+                            f"Not Found {api_key}",
+                            None,
+                            io.BytesIO(b'{"error": "auth not found"}'),
+                        )
+                    return {"status": "ok", "auth_index": payload["auth_index"], "models": ["gpt-5.4"]}
+
+                out = io.StringIO()
+                err = io.StringIO()
+                with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state), \
+                        patch.object(HUBCTL, "request", side_effect=partial_fail_request), \
+                        patch.object(sys, "argv", ["hubctl", "reset-cooldown"]), \
+                        contextlib.redirect_stdout(out), \
+                        contextlib.redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as ctx:
+                        HUBCTL.main()
+
+                self.assertEqual(ctx.exception.code, 1)
+                self.assertEqual(seen_posts, ["idx-1", "idx-2", "idx-3"])
+                stdout_text = out.getvalue()
+                stderr_text = err.getvalue()
+                self.assertIn("codex-1.json", stdout_text)
+                self.assertIn("codex-2.json", stderr_text)
+                self.assertIn("HTTP 500", stderr_text)
+                self.assertIn("codex-3.json", stderr_text)
+                self.assertIn("HTTP 404", stderr_text)
+                self.assertIn("1 succeeded, 2 failed", stderr_text)
+                for secret in (mgmt_key, api_key):
+                    self.assertNotIn(secret, stdout_text)
+                    self.assertNotIn(secret, stderr_text)
+
+                def fail_list_request(path, key, base=HUBCTL.LOCAL_URL, payload=None, method=None):
+                    raise urllib.error.URLError(f"connection refused with Authorization: Bearer {mgmt_key} {api_key}")
+
+                with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state), \
+                        patch.object(HUBCTL, "request", side_effect=fail_list_request), \
+                        patch.object(sys, "argv", ["hubctl", "reset-cooldown"]):
+                    with self.assertRaises(SystemExit) as ctx:
+                        HUBCTL.main()
+                for secret in (mgmt_key, api_key):
+                    self.assertNotIn(secret, str(ctx.exception))
 
 
 if __name__ == "__main__":
