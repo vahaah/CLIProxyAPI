@@ -314,20 +314,18 @@ func hasCodexNonQuotaBlock(auth *Auth, now time.Time) bool {
 }
 
 func hasActiveCodexForceCooldown(auth *Auth, now time.Time) bool {
-	seeded := auth.Clone()
-	seedInitialForceCooldownDeadlines(seeded)
-	if seeded.credQuotaForceUntil.After(now) ||
-		seeded.forceCooldownUntil.After(now) ||
-		seeded.quotaForceCooldownUntil.After(now) ||
-		effectiveAuthForceUntil(seeded).After(now) ||
-		effectiveCredQuotaForceUntil(seeded).After(now) {
+	if auth.credQuotaForceUntil.After(now) ||
+		auth.forceCooldownUntil.After(now) ||
+		auth.quotaForceCooldownUntil.After(now) ||
+		effectiveAuthForceUntil(auth).After(now) ||
+		effectiveCredQuotaForceUntil(auth).After(now) {
 		return true
 	}
-	if isForceCooldownError(seeded.LastError) {
+	if isForceCooldownError(auth.LastError) {
 		return true
 	}
-	if strings.EqualFold(strings.TrimSpace(seeded.Quota.Reason), ErrorCodeForceCooldown) ||
-		strings.EqualFold(strings.TrimSpace(seeded.StatusMessage), ErrorCodeForceCooldown) {
+	if strings.EqualFold(strings.TrimSpace(auth.Quota.Reason), ErrorCodeForceCooldown) ||
+		strings.EqualFold(strings.TrimSpace(auth.StatusMessage), ErrorCodeForceCooldown) {
 		return true
 	}
 	return false
@@ -700,12 +698,12 @@ func (m *Manager) ResetCodexQuotaIfEpochMatches(ctx context.Context, epoch Codex
 		return nil, nil, false, nil
 	}
 
-	seedInitialForceCooldownDeadlines(auth)
 	cand, eligible := CodexQuotaRecoveryCandidate(auth, now)
 	if !eligible || !cand.Epoch.Equal(epoch) {
 		m.mu.Unlock()
 		return nil, nil, false, nil
 	}
+	seedInitialForceCooldownDeadlines(auth)
 
 	var cooldownRecordsBefore []CooldownStateRecord
 	trackCooldownState := m.cooldownStore != nil

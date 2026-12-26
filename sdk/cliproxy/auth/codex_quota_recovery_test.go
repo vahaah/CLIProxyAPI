@@ -1009,6 +1009,28 @@ func TestCodexQuotaRecovery_EpochCAS(t *testing.T) {
 		}
 	})
 
+	t.Run("UnseededAuthNotMutatedOnAbort", func(t *testing.T) {
+		mgr := NewManager(nil, nil, nil)
+		a := newEligibleCodexQuotaAuth("codex-cas-unseeded", now, deadline, nil)
+		a.forceCooldownSeeded = false
+		mgr.mu.Lock()
+		mgr.auths[a.ID] = a
+		mgr.authEpochs[a.ID] = a.RegistrationEpoch
+		mgr.mu.Unlock()
+
+		mismatchedEpoch := CodexQuotaEpoch{AuthID: a.ID, RegistrationEpoch: a.RegistrationEpoch, Deadline: now.Add(9 * time.Hour)}
+		updated, models, reset, errReset := mgr.ResetCodexQuotaIfEpochMatches(context.Background(), mismatchedEpoch, now)
+		if errReset != nil || reset || updated != nil || len(models) != 0 {
+			t.Fatalf("ResetCodexQuotaIfEpochMatches() = (%v, %v, %v, %v), want nil/nil/false/nil", updated, models, reset, errReset)
+		}
+		mgr.mu.RLock()
+		seededAfterAbort := mgr.auths[a.ID].forceCooldownSeeded
+		mgr.mu.RUnlock()
+		if seededAfterAbort {
+			t.Fatal("ResetCodexQuotaIfEpochMatches mutated forceCooldownSeeded on aborted epoch CAS")
+		}
+	})
+
 	t.Run("CanceledContextWaitingOnMutationLock", func(t *testing.T) {
 		mgr := NewManager(nil, nil, nil)
 		a := newEligibleCodexQuotaAuth("codex-cas-cancel", now, deadline, nil)
