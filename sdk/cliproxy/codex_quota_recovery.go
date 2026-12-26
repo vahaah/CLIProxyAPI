@@ -450,22 +450,20 @@ func (w *codexQuotaRecoveryWorker) reconcileID(ctx context.Context, id string, n
 			nextProbeAt: w.initialProbeAt(cand.CooldownUpdatedAt, now),
 		}
 		w.states[id] = state
-	} else {
-		if !state.epoch.Equal(cand.Epoch) {
-			if state.cancel != nil {
-				state.cancel()
-				state.cancel = nil
-			}
-			state.epoch = cand.Epoch
-			state.accessToken = token
+	} else if !state.epoch.Equal(cand.Epoch) {
+		if state.cancel != nil {
+			state.cancel()
+			state.cancel = nil
+		}
+		state.epoch = cand.Epoch
+		state.accessToken = token
+		state.inErrorBackoff = false
+		state.nextProbeAt = w.initialProbeAt(cand.CooldownUpdatedAt, now)
+	} else if token != state.accessToken {
+		state.accessToken = token
+		if state.inErrorBackoff {
 			state.inErrorBackoff = false
-			state.nextProbeAt = w.initialProbeAt(cand.CooldownUpdatedAt, now)
-		} else if token != state.accessToken {
-			state.accessToken = token
-			if state.inErrorBackoff {
-				state.inErrorBackoff = false
-				state.nextProbeAt = now
-			}
+			state.nextProbeAt = now
 		}
 	}
 
@@ -479,15 +477,10 @@ func (w *codexQuotaRecoveryWorker) initialProbeAt(cooldownUpdatedAt, now time.Ti
 	if cooldownUpdatedAt.IsZero() {
 		return now
 	}
-	maxAt := now.Add(w.opts.interval)
 	if cooldownUpdatedAt.After(now) {
-		return maxAt
+		return now.Add(w.opts.interval)
 	}
-	earliest := cooldownUpdatedAt.Add(w.opts.interval)
-	if earliest.After(now) {
-		if earliest.After(maxAt) {
-			return maxAt
-		}
+	if earliest := cooldownUpdatedAt.Add(w.opts.interval); earliest.After(now) {
 		return earliest
 	}
 	return now

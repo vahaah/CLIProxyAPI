@@ -18,23 +18,19 @@ import (
 )
 
 const (
-	// DefaultCodexAntiFlapSlack bounds symmetric deadline drift suppressed after an automatic Codex quota reset.
-	DefaultCodexAntiFlapSlack = 2 * time.Minute
-	// DefaultCodexRecoveryMinRemaining is the minimum cooldown remaining required to consider early Codex recovery.
+	DefaultCodexAntiFlapSlack        = 2 * time.Minute
 	DefaultCodexRecoveryMinRemaining = 2 * time.Minute
 )
 
 // ErrCodexCooldownPersist reports that an in-memory Codex quota reset committed while saving cooldown state failed.
 var ErrCodexCooldownPersist = errors.New("persist codex cooldown state")
 
-// CodexQuotaEpoch uniquely identifies one cooldown window of one registered Codex credential.
 type CodexQuotaEpoch struct {
 	AuthID            string
 	RegistrationEpoch uint64
 	Deadline          time.Time
 }
 
-// Equal reports whether e and other refer to the same credential registration epoch and cooldown deadline.
 func (e CodexQuotaEpoch) Equal(other CodexQuotaEpoch) bool {
 	return e.AuthID == other.AuthID &&
 		e.RegistrationEpoch == other.RegistrationEpoch &&
@@ -63,13 +59,11 @@ func (e CodexQuotaEpoch) WithinResetWindow(lastReset CodexQuotaEpoch, slack time
 	return diff <= slack
 }
 
-// CodexRecoveryCandidate captures an eligible Codex quota cooldown and its last mutation timestamp.
 type CodexRecoveryCandidate struct {
 	Epoch             CodexQuotaEpoch
 	CooldownUpdatedAt time.Time
 }
 
-// CodexUsageWindow holds one quota window from the ChatGPT Codex usage endpoint.
 type CodexUsageWindow struct {
 	UsedPercent        float64
 	LimitWindowSeconds int64
@@ -77,7 +71,6 @@ type CodexUsageWindow struct {
 	ResetAt            time.Time
 }
 
-// CodexRateLimit holds availability flags and quota windows for a Codex rate limit bucket.
 type CodexRateLimit struct {
 	Allowed      bool
 	LimitReached bool
@@ -85,13 +78,11 @@ type CodexRateLimit struct {
 	Secondary    *CodexUsageWindow
 }
 
-// CodexAdditionalLimit represents a feature-specific or model-specific rate limit returned with the primary limit.
 type CodexAdditionalLimit struct {
 	LimitName string
 	RateLimit CodexRateLimit
 }
 
-// CodexUsageCredits captures credit overage flags and balance from the ChatGPT Codex usage endpoint.
 type CodexUsageCredits struct {
 	HasCredits          bool
 	Unlimited           bool
@@ -99,7 +90,6 @@ type CodexUsageCredits struct {
 	Balance             float64
 }
 
-// CodexUsageSnapshot is the parsed payload of GET /backend-api/wham/usage.
 type CodexUsageSnapshot struct {
 	PlanType   string
 	RateLimit  *CodexRateLimit
@@ -107,7 +97,6 @@ type CodexUsageSnapshot struct {
 	Credits    *CodexUsageCredits
 }
 
-// CodexRestorationOutcome classifies the result of evaluating a usage snapshot against an active cooldown epoch.
 type CodexRestorationOutcome string
 
 const (
@@ -117,7 +106,6 @@ const (
 	CodexRestorationReady            CodexRestorationOutcome = "ready"
 )
 
-// CodexRestorationDecision reports the outcome and machine-readable reason for a restoration check.
 type CodexRestorationDecision struct {
 	Outcome CodexRestorationOutcome
 	Reason  string
@@ -148,7 +136,6 @@ func CodexUsageAccessToken(auth *Auth, now time.Time) (string, bool) {
 	return token, true
 }
 
-// CodexUsageAccountID extracts the ChatGPT account identifier from auth metadata or its id_token JWT payload.
 func CodexUsageAccountID(auth *Auth) string {
 	if auth == nil || IsCodexUseSIWC(auth) {
 		return ""
@@ -247,14 +234,12 @@ func isStrictChatGPTCodexURL(raw string) bool {
 	if strings.ToLower(parsed.Hostname()) != "chatgpt.com" {
 		return false
 	}
-	port := parsed.Port()
 	if strings.Contains(parsed.Host, ":") {
-		return port == "443"
+		return parsed.Port() == "443"
 	}
-	return port == "" || port == "443"
+	return true
 }
 
-// CodexQuotaRecoveryCandidate returns an eligible account-level Codex OAuth quota cooldown candidate at now.
 func CodexQuotaRecoveryCandidate(auth *Auth, now time.Time) (CodexRecoveryCandidate, bool) {
 	if auth == nil || now.IsZero() || strings.TrimSpace(auth.ID) == "" {
 		return CodexRecoveryCandidate{}, false
@@ -624,7 +609,6 @@ func parseCodexOptionalFloat(obj ojson.Result, field string) (float64, error) {
 	}
 }
 
-// EvaluateCodexQuotaRestoration decides whether snapshot proves quota recovery for epoch without flapping.
 func EvaluateCodexQuotaRestoration(snapshot CodexUsageSnapshot, epoch CodexQuotaEpoch, lastReset *CodexQuotaEpoch, slack time.Duration) CodexRestorationDecision {
 	if strings.TrimSpace(epoch.AuthID) == "" || epoch.Deadline.IsZero() {
 		return CodexRestorationDecision{
