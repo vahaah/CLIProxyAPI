@@ -149,17 +149,22 @@ type codexProbeState struct {
 	accessToken    string
 	nextProbeAt    time.Time
 	inErrorBackoff bool
-	inFlight       bool
-	inFlightEpoch  coreauth.CodexQuotaEpoch
-	cancel         context.CancelFunc
+}
+
+type codexActiveProbe struct {
+	probeID  uint64
+	epoch    coreauth.CodexQuotaEpoch
+	cancel   context.CancelFunc
+	canceled bool
 }
 
 type codexProbeResult struct {
-	authID string
-	epoch  coreauth.CodexQuotaEpoch
-	fetch  codexUsageFetchResult
-	err    error
-	skip   bool
+	probeID uint64
+	authID  string
+	epoch   coreauth.CodexQuotaEpoch
+	fetch   codexUsageFetchResult
+	err     error
+	skip    bool
 }
 
 type codexQuotaRecoveryWorker struct {
@@ -174,6 +179,8 @@ type codexQuotaRecoveryWorker struct {
 	removeHook  func()
 	pending     sync.Map
 	probesWG    sync.WaitGroup
+	nextProbeID uint64
+	inFlight    map[string]codexActiveProbe
 	states      map[string]*codexProbeState
 	resetEpochs map[string]coreauth.CodexQuotaEpoch
 }
@@ -231,6 +238,7 @@ func (s *Service) startCodexQuotaRecoveryWithOptions(ctx context.Context, opts c
 		wake:        make(chan struct{}, 1),
 		results:     make(chan codexProbeResult, 16),
 		syncCh:      make(chan chan struct{}, 1),
+		inFlight:    make(map[string]codexActiveProbe),
 		states:      make(map[string]*codexProbeState),
 		resetEpochs: make(map[string]coreauth.CodexQuotaEpoch),
 	}
@@ -319,9 +327,9 @@ func (w *codexQuotaRecoveryWorker) run(ctx context.Context) {
 		if w.removeHook != nil {
 			w.removeHook()
 		}
-		for _, state := range w.states {
-			if state != nil && state.cancel != nil {
-				state.cancel()
+		for _, active := range w.inFlight {
+			if active.cancel != nil {
+				active.cancel()
 			}
 		}
 		w.probesWG.Wait()
@@ -361,6 +369,16 @@ func (w *codexQuotaRecoveryWorker) run(ctx context.Context) {
 		hasArmed = true
 	}
 
+	drainPending := func() {
+		w.pending.Range(func(key, _ any) bool {
+			w.pending.Delete(key)
+			if id, ok := key.(string); ok {
+				w.reconcileID(ctx, id, w.now())
+			}
+			return ctx.Err() == nil
+		})
+	}
+
 	rearm()
 	for {
 		select {
@@ -370,13 +388,7 @@ func (w *codexQuotaRecoveryWorker) run(ctx context.Context) {
 			}
 			return
 		case <-w.wake:
-			w.pending.Range(func(key, _ any) bool {
-				w.pending.Delete(key)
-				if id, ok := key.(string); ok {
-					w.reconcileID(ctx, id, w.now())
-				}
-				return ctx.Err() == nil
-			})
+			drainPending()
 			rearm()
 		case <-timerCh:
 			timerCh = nil
@@ -388,6 +400,8 @@ func (w *codexQuotaRecoveryWorker) run(ctx context.Context) {
 			w.handleProbeResult(ctx, res, w.now())
 			rearm()
 		case ack := <-w.syncCh:
+			drainPending()
+			rearm()
 			close(ack)
 		}
 	}
@@ -402,12 +416,14 @@ func (w *codexQuotaRecoveryWorker) reconcileAll(ctx context.Context, now time.Ti
 		seen[id] = true
 		w.reconcileID(ctx, id, now)
 	}
-	for id, state := range w.states {
+	for id := range w.states {
 		if !seen[id] {
-			if state != nil && state.cancel != nil {
-				state.cancel()
-			}
-			delete(w.states, id)
+			w.dropState(id)
+		}
+	}
+	for id := range w.inFlight {
+		if !seen[id] {
+			w.cancelInFlight(id)
 		}
 	}
 	for id, lastReset := range w.resetEpochs {
@@ -451,10 +467,7 @@ func (w *codexQuotaRecoveryWorker) reconcileID(ctx context.Context, id string, n
 		}
 		w.states[id] = state
 	} else if !state.epoch.Equal(cand.Epoch) {
-		if state.cancel != nil {
-			state.cancel()
-			state.cancel = nil
-		}
+		w.cancelInFlight(id)
 		state.epoch = cand.Epoch
 		state.accessToken = token
 		state.inErrorBackoff = false
@@ -467,7 +480,13 @@ func (w *codexQuotaRecoveryWorker) reconcileID(ctx context.Context, id string, n
 		}
 	}
 
-	if state.inFlight || now.Before(state.nextProbeAt) {
+	if active, busy := w.inFlight[id]; busy {
+		if !active.epoch.Equal(cand.Epoch) {
+			w.cancelInFlight(id)
+		}
+		return
+	}
+	if now.Before(state.nextProbeAt) {
 		return
 	}
 	w.launchProbe(ctx, id, state, now)
@@ -487,39 +506,52 @@ func (w *codexQuotaRecoveryWorker) initialProbeAt(cooldownUpdatedAt, now time.Ti
 }
 
 func (w *codexQuotaRecoveryWorker) dropState(id string) {
-	if state := w.states[id]; state != nil {
-		if state.cancel != nil {
-			state.cancel()
-		}
-		delete(w.states, id)
+	delete(w.states, id)
+	w.cancelInFlight(id)
+}
+
+func (w *codexQuotaRecoveryWorker) cancelInFlight(id string) {
+	active, ok := w.inFlight[id]
+	if !ok || active.canceled {
+		return
 	}
+	if active.cancel != nil {
+		active.cancel()
+	}
+	active.canceled = true
+	w.inFlight[id] = active
 }
 
 func (w *codexQuotaRecoveryWorker) launchProbe(ctx context.Context, id string, state *codexProbeState, scheduledAt time.Time) {
 	probeCtx, probeCancel := context.WithCancel(ctx)
 	epoch := state.epoch
-	state.inFlight = true
-	state.inFlightEpoch = epoch
-	state.cancel = probeCancel
+	w.nextProbeID++
+	probeID := w.nextProbeID
+	w.inFlight[id] = codexActiveProbe{
+		probeID: probeID,
+		epoch:   epoch,
+		cancel:  probeCancel,
+	}
 
 	w.probesWG.Go(func() {
 		defer probeCancel()
 		liveAuth, found := w.service.coreManager.GetByID(id)
 		if !found || liveAuth == nil {
-			w.deliverResult(ctx, codexProbeResult{authID: id, epoch: epoch, skip: true})
+			w.deliverResult(ctx, codexProbeResult{probeID: probeID, authID: id, epoch: epoch, skip: true})
 			return
 		}
 		cand, eligible := coreauth.CodexQuotaRecoveryCandidate(liveAuth, scheduledAt)
 		if !eligible || !cand.Epoch.Equal(epoch) || cand.Epoch.Deadline.Sub(scheduledAt) <= w.opts.minRemaining {
-			w.deliverResult(ctx, codexProbeResult{authID: id, epoch: epoch, skip: true})
+			w.deliverResult(ctx, codexProbeResult{probeID: probeID, authID: id, epoch: epoch, skip: true})
 			return
 		}
 		res, errFetch := w.opts.fetcher.FetchCodexUsage(probeCtx, liveAuth, scheduledAt)
 		w.deliverResult(ctx, codexProbeResult{
-			authID: id,
-			epoch:  epoch,
-			fetch:  res,
-			err:    errFetch,
+			probeID: probeID,
+			authID:  id,
+			epoch:   epoch,
+			fetch:   res,
+			err:     errFetch,
 		})
 	})
 }
@@ -532,17 +564,14 @@ func (w *codexQuotaRecoveryWorker) deliverResult(ctx context.Context, res codexP
 }
 
 func (w *codexQuotaRecoveryWorker) handleProbeResult(ctx context.Context, res codexProbeResult, now time.Time) {
-	state := w.states[res.authID]
-	if state == nil {
+	active, busy := w.inFlight[res.authID]
+	if !busy || active.probeID != res.probeID {
 		return
 	}
-	if !state.inFlight || !state.inFlightEpoch.Equal(res.epoch) {
-		return
-	}
-	state.inFlight = false
-	state.cancel = nil
+	delete(w.inFlight, res.authID)
 
-	if res.skip || !state.epoch.Equal(res.epoch) {
+	state := w.states[res.authID]
+	if active.canceled || res.skip || state == nil || !state.epoch.Equal(res.epoch) {
 		w.reconcileID(ctx, res.authID, now)
 		return
 	}
@@ -592,8 +621,11 @@ func (w *codexQuotaRecoveryWorker) handleProbeResult(ctx context.Context, res co
 
 func (w *codexQuotaRecoveryWorker) nextWakeAt() (time.Time, bool) {
 	var earliest time.Time
-	for _, state := range w.states {
-		if state == nil || state.inFlight || state.nextProbeAt.IsZero() {
+	for id, state := range w.states {
+		if state == nil || state.nextProbeAt.IsZero() {
+			continue
+		}
+		if _, busy := w.inFlight[id]; busy {
 			continue
 		}
 		if earliest.IsZero() || state.nextProbeAt.Before(earliest) {

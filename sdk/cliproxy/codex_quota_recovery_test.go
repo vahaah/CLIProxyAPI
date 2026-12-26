@@ -450,6 +450,110 @@ func TestCodexQuotaRecoveryLifecycle(t *testing.T) {
 		}
 	})
 
+	t.Run("stale_canceled_probe_cannot_overlap_or_poison_replacement_probe", func(t *testing.T) {
+		mgr := coreauth.NewManager(nil, nil, nil)
+		baseNow := time.Now().UTC().Truncate(time.Second)
+		deadline := baseNow.Add(6 * time.Hour)
+		cooled := newTestCodexAuth("codex-overlap.json", deadline, baseNow.Add(-1*time.Hour))
+		if _, err := mgr.Register(context.Background(), cooled); err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		svc := &Service{cfg: &config.Config{}, coreManager: mgr}
+		clock := newFakeClock(baseNow)
+
+		probe1Started := make(chan struct{})
+		probe1Canceled := make(chan struct{})
+		probe1Release := make(chan struct{})
+		var releaseOnce sync.Once
+		releaseProbe1 := func() { releaseOnce.Do(func() { close(probe1Release) }) }
+		probe2Done := make(chan struct{})
+		var calls atomic.Int32
+		var activeCount atomic.Int32
+		var maxConcurrent atomic.Int32
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		w := svc.startCodexQuotaRecoveryWithOptions(ctx, codexRecoveryOptions{
+			fetcher: &stubCodexUsageFetcher{fn: func(fetchCtx context.Context, _ *coreauth.Auth, _ time.Time) (codexUsageFetchResult, error) {
+				cur := activeCount.Add(1)
+				for {
+					prev := maxConcurrent.Load()
+					if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				defer activeCount.Add(-1)
+
+				n := calls.Add(1)
+				if n == 1 {
+					close(probe1Started)
+					<-fetchCtx.Done()
+					close(probe1Canceled)
+					<-probe1Release
+					return codexUsageFetchResult{}, fetchCtx.Err()
+				}
+				defer close(probe2Done)
+				return codexUsageFetchResult{snapshot: restoredCodexUsageSnapshot()}, nil
+			}},
+			nowFunc:  clock.Now,
+			newTimer: clock.NewTimer,
+		})
+		if w == nil {
+			t.Fatal("expected worker")
+		}
+		defer func() {
+			releaseProbe1()
+			_ = w.stop(context.Background())
+		}()
+
+		_ = clock.WaitArmed(t)
+		clock.Advance(defaultCodexRecoveryInterval)
+		select {
+		case <-probe1Started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for probe 1 start")
+		}
+
+		ineligible, _ := mgr.GetByID("codex-overlap.json")
+		ineligible.Metadata["access_token"] = ""
+		if _, err := mgr.Update(context.Background(), ineligible); err != nil {
+			t.Fatalf("clear access token: %v", err)
+		}
+		syncWorker(t, w)
+		select {
+		case <-probe1Canceled:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for probe 1 cancel")
+		}
+
+		clock.Advance(defaultCodexRecoveryInterval)
+		reenabled, _ := mgr.GetByID("codex-overlap.json")
+		reenabled.Metadata["access_token"] = "tok-codex-overlap.json"
+		if _, err := mgr.Update(context.Background(), reenabled); err != nil {
+			t.Fatalf("restore access token: %v", err)
+		}
+		syncWorker(t, w)
+		if gotCalls := calls.Load(); gotCalls != 1 {
+			t.Fatalf("replacement probe overlapped still-unwinding probe 1: calls=%d maxConcurrent=%d", gotCalls, maxConcurrent.Load())
+		}
+
+		releaseProbe1()
+		select {
+		case <-probe2Done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for replacement probe 2 after probe 1 unwound")
+		}
+		syncWorker(t, w)
+
+		if maxConcurrent.Load() != 1 {
+			t.Fatalf("expected maxConcurrent=1, got %d", maxConcurrent.Load())
+		}
+		got, ok := mgr.GetByID("codex-overlap.json")
+		if !ok || got.Unavailable || got.Quota.Exceeded {
+			t.Fatalf("expected replacement probe 2 to clear cooldown without backoff, got unavailable=%t exceeded=%t", got.Unavailable, got.Quota.Exceeded)
+		}
+	})
+
 	t.Run("remove_and_manual_reset_prune_tracked_state", func(t *testing.T) {
 		mgr := coreauth.NewManager(nil, nil, nil)
 		baseNow := time.Now().UTC().Truncate(time.Second)
