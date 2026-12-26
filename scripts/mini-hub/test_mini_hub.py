@@ -3559,6 +3559,25 @@ class MiniHubHelpersTest(unittest.TestCase):
                         self.assertIn(missing_target, str(ctx.exception))
                         self.assertEqual(posts, [])
 
+            with self.subTest("reset-cooldown blank explicit target fails closed with 0 posts including dry-run"):
+                for blank_target in ("", "   "):
+                    for extra in ([], ["--dry-run"]):
+                        posts = []
+
+                        def blank_request(path, key, base=HUBCTL.LOCAL_URL, payload=None, method=None):
+                            if path == "/v8/management/credentials":
+                                return {"files": mixed_pool}
+                            posts.append((path, payload, method))
+                            return {"status": "ok"}
+
+                        with patch.multiple(HUBCTL, USER_DIR=home, CONFIG=config, STATE=state), \
+                                patch.object(HUBCTL, "request", side_effect=blank_request), \
+                                patch.object(sys, "argv", ["hubctl", "reset-cooldown", blank_target, *extra]):
+                            with self.assertRaises(SystemExit) as ctx:
+                                HUBCTL.main()
+                        self.assertIn(repr(blank_target), str(ctx.exception))
+                        self.assertEqual(posts, [])
+
             with self.subTest("reset-cooldown mid-batch HTTP 500/404 reports partial results and redacts secrets"):
                 batch_pool = [
                     {

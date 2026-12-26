@@ -658,9 +658,11 @@ def select_codex_reset_targets(files, target=None):
         str(account.get("id") or "").strip().lower(),
         str(account.get("auth_index") or "").strip().lower(),
     ))
-    needle = (target or "").strip().lower()
-    if not needle:
+    if target is None:
         return eligible
+    needle = target.strip().lower()
+    if not needle:
+        raise SystemExit(f"No active quota-cooled Codex account matched {target!r}.")
     matched = []
     for account in eligible:
         exact_values = {
