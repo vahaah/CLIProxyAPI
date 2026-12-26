@@ -144,9 +144,15 @@ type codexRecoveryOptions struct {
 	newTimer      func(time.Duration) (<-chan time.Time, func() bool)
 }
 
+type codexProbeAuthConfig struct {
+	accessToken string
+	proxyURL    string
+	accountID   string
+}
+
 type codexProbeState struct {
 	epoch          coreauth.CodexQuotaEpoch
-	accessToken    string
+	authCfg        codexProbeAuthConfig
 	nextProbeAt    time.Time
 	inErrorBackoff bool
 }
@@ -154,6 +160,7 @@ type codexProbeState struct {
 type codexActiveProbe struct {
 	probeID  uint64
 	epoch    coreauth.CodexQuotaEpoch
+	authCfg  codexProbeAuthConfig
 	cancel   context.CancelFunc
 	canceled bool
 }
@@ -458,30 +465,36 @@ func (w *codexQuotaRecoveryWorker) reconcileID(ctx context.Context, id string, n
 	}
 
 	token, _ := coreauth.CodexUsageAccessToken(auth, now)
+	authCfg := codexProbeAuthConfig{
+		accessToken: token,
+		proxyURL:    strings.TrimSpace(auth.ProxyURL),
+		accountID:   coreauth.CodexUsageAccountID(auth),
+	}
 	state := w.states[id]
 	if state == nil {
 		state = &codexProbeState{
 			epoch:       cand.Epoch,
-			accessToken: token,
+			authCfg:     authCfg,
 			nextProbeAt: w.initialProbeAt(cand.CooldownUpdatedAt, now),
 		}
 		w.states[id] = state
 	} else if !state.epoch.Equal(cand.Epoch) {
 		w.cancelInFlight(id)
 		state.epoch = cand.Epoch
-		state.accessToken = token
+		state.authCfg = authCfg
 		state.inErrorBackoff = false
 		state.nextProbeAt = w.initialProbeAt(cand.CooldownUpdatedAt, now)
-	} else if token != state.accessToken {
-		state.accessToken = token
-		if state.inErrorBackoff {
+	} else if state.authCfg != authCfg {
+		tokenChanged := state.authCfg.accessToken != authCfg.accessToken
+		state.authCfg = authCfg
+		if tokenChanged && state.inErrorBackoff {
 			state.inErrorBackoff = false
 			state.nextProbeAt = now
 		}
 	}
 
 	if active, busy := w.inFlight[id]; busy {
-		if !active.epoch.Equal(cand.Epoch) {
+		if !active.epoch.Equal(cand.Epoch) || active.authCfg != authCfg {
 			w.cancelInFlight(id)
 		}
 		return
@@ -530,6 +543,7 @@ func (w *codexQuotaRecoveryWorker) launchProbe(ctx context.Context, id string, s
 	w.inFlight[id] = codexActiveProbe{
 		probeID: probeID,
 		epoch:   epoch,
+		authCfg: state.authCfg,
 		cancel:  probeCancel,
 	}
 

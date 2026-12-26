@@ -816,4 +816,117 @@ func TestCodexQuotaRecoveryProbeErrorsAndBackoff(t *testing.T) {
 			t.Fatalf("expected token rotation to clear backoff and restore quota, got unavailable=%t exceeded=%t", got.Unavailable, got.Quota.Exceeded)
 		}
 	})
+
+	t.Run("auth_change_cancels_in_flight_probe_without_backoff_on_rotated_token", func(t *testing.T) {
+		mgr := coreauth.NewManager(nil, nil, nil)
+		baseNow := time.Now().UTC().Truncate(time.Second)
+		cooled := newTestCodexAuth("codex-auth-change.json", baseNow.Add(6*time.Hour), baseNow)
+		if _, err := mgr.Register(context.Background(), cooled); err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		svc := &Service{cfg: &config.Config{}, coreManager: mgr}
+		clock := newFakeClock(baseNow)
+
+		probeStarted := make(chan int, 8)
+		probeCanceled := make(chan int, 8)
+		var step atomic.Int32
+		var seenTokens []string
+		var seenProxies []string
+		var seenAccounts []string
+		var mu sync.Mutex
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		w := svc.startCodexQuotaRecoveryWithOptions(ctx, codexRecoveryOptions{
+			fetcher: &stubCodexUsageFetcher{fn: func(fetchCtx context.Context, auth *coreauth.Auth, now time.Time) (codexUsageFetchResult, error) {
+				cur := int(step.Add(1))
+				tok, _ := coreauth.CodexUsageAccessToken(auth, now)
+				mu.Lock()
+				seenTokens = append(seenTokens, tok)
+				seenProxies = append(seenProxies, auth.ProxyURL)
+				seenAccounts = append(seenAccounts, coreauth.CodexUsageAccountID(auth))
+				mu.Unlock()
+				probeStarted <- cur
+				switch cur {
+				case 1:
+					<-fetchCtx.Done()
+					probeCanceled <- cur
+					return codexUsageFetchResult{}, errors.New("status 401 unauthorized")
+				case 2, 3:
+					<-fetchCtx.Done()
+					probeCanceled <- cur
+					return codexUsageFetchResult{}, fetchCtx.Err()
+				default:
+					return codexUsageFetchResult{snapshot: restoredCodexUsageSnapshot()}, nil
+				}
+			}},
+			nowFunc:  clock.Now,
+			newTimer: clock.NewTimer,
+		})
+		if w == nil {
+			t.Fatal("expected worker")
+		}
+		defer func() { _ = w.stop(context.Background()) }()
+
+		_ = clock.WaitArmed(t)
+		clock.Advance(defaultCodexRecoveryInterval)
+		if gotStep := waitFetch(t, probeStarted); gotStep != 1 {
+			t.Fatalf("expected step 1, got %d", gotStep)
+		}
+
+		rotated, _ := mgr.GetByID("codex-auth-change.json")
+		rotated.Metadata["access_token"] = "tok-rotated-in-flight"
+		if _, err := mgr.Update(context.Background(), rotated); err != nil {
+			t.Fatalf("rotate token: %v", err)
+		}
+		if gotCancel := waitFetch(t, probeCanceled); gotCancel != 1 {
+			t.Fatalf("expected probe 1 cancel on token rotation, got %d", gotCancel)
+		}
+		if gotStep := waitFetch(t, probeStarted); gotStep != 2 {
+			t.Fatalf("expected immediate probe 2 with rotated token without 15m backoff, got %d", gotStep)
+		}
+
+		proxyChanged, _ := mgr.GetByID("codex-auth-change.json")
+		proxyChanged.ProxyURL = "http://127.0.0.1:8080"
+		if _, err := mgr.Update(context.Background(), proxyChanged); err != nil {
+			t.Fatalf("update proxy: %v", err)
+		}
+		if gotCancel := waitFetch(t, probeCanceled); gotCancel != 2 {
+			t.Fatalf("expected probe 2 cancel on ProxyURL change, got %d", gotCancel)
+		}
+		if gotStep := waitFetch(t, probeStarted); gotStep != 3 {
+			t.Fatalf("expected immediate probe 3 with new ProxyURL, got %d", gotStep)
+		}
+
+		acctChanged, _ := mgr.GetByID("codex-auth-change.json")
+		acctChanged.Metadata["account_id"] = "acct-rotated"
+		if _, err := mgr.Update(context.Background(), acctChanged); err != nil {
+			t.Fatalf("update account_id: %v", err)
+		}
+		if gotCancel := waitFetch(t, probeCanceled); gotCancel != 3 {
+			t.Fatalf("expected probe 3 cancel on account_id change, got %d", gotCancel)
+		}
+		if gotStep := waitFetch(t, probeStarted); gotStep != 4 {
+			t.Fatalf("expected immediate probe 4 with new account_id, got %d", gotStep)
+		}
+
+		deadlineWait := time.Now().Add(2 * time.Second)
+		var got *coreauth.Auth
+		var ok bool
+		for time.Now().Before(deadlineWait) {
+			syncWorker(t, w)
+			got, ok = mgr.GetByID("codex-auth-change.json")
+			if ok && !got.Unavailable && !got.Quota.Exceeded {
+				break
+			}
+		}
+		if !ok || got.Unavailable || got.Quota.Exceeded {
+			t.Fatalf("expected probe 4 to clear cooldown, got unavailable=%t exceeded=%t", got.Unavailable, got.Quota.Exceeded)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(seenTokens) != 4 || seenTokens[1] != "tok-rotated-in-flight" || seenProxies[2] != "http://127.0.0.1:8080" || seenAccounts[3] != "acct-rotated" {
+			t.Fatalf("unexpected probe sequence tokens=%v proxies=%v accounts=%v", seenTokens, seenProxies, seenAccounts)
+		}
+	})
 }
