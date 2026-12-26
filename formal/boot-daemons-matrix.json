@@ -14,14 +14,20 @@
         "boot-retry-cleanup",
         "boot-plist-errors",
         "boot-interrupted-handoff",
-        "boot-strict-exists",
-        "boot-handoff-serialized",
-        "boot-park-rollback",
         "boot-binary-plist",
         "boot-login-race",
-        "boot-first-no-start"
+        "boot-first-no-start",
+        "boot-strict-exists",
+        "boot-handoff-serialized",
+        "boot-park-rollback"
       ]
     }
   ],
-  "exemptions": []
+  "exemptions": [
+    {
+      "control": "hubctl-reset-cooldown",
+      "kind": "shared",
+      "reason": "Verified by formal/codex-quota-recovery-matrix.json for ADR 0006."
+    }
+  ]
 }

@@ -490,7 +490,6 @@ func TestCodexQuotaRecoveryLifecycle(t *testing.T) {
 func TestCodexQuotaRecoveryProbeErrorsAndBackoff(t *testing.T) {
 	t.Log("[control:codex-recovery-probe-errors]")
 	t.Log("[control:codex-recovery-no-post-connect-timeout]")
-	t.Log("[control:codex-recovery-auth-edge]")
 
 	t.Run("http_fetcher_zero_timeout_headers_and_error_cases", func(t *testing.T) {
 		baseNow := time.Now().UTC().Truncate(time.Second)

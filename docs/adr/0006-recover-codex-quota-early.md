@@ -1,6 +1,6 @@
 # 0006. Recover Codex quota early inside the proxy
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-26
 Supersedes: none
 Amends: none
@@ -19,8 +19,43 @@ The `/v8/management/credentials` response hides unexported `forceCooldownUntil` 
 
 Keep pure Codex recovery rules, `/backend-api/wham/usage` parsing via `moego/ojson`, and atomic epoch-CAS reset (`ResetCodexQuotaIfEpochMatches`) in standalone file `sdk/cliproxy/auth/codex_quota_recovery.go`.
 Run a hook-driven `codexQuotaRecoveryWorker` in standalone file `sdk/cliproxy/codex_quota_recovery.go` wired through `sdk/cliproxy/service.go` and `sdk/cliproxy/service_lifecycle.go`, disabled when `homeEnabled` is true, implementing `NeedsOriginalRequestOnResult() bool { return false }`, and using `helps.NewUtlsHTTPClient(ctx, cfg, auth, 0)` with zero post-connection timeout.
-Trigger probes only for active non-SIWC Codex OAuth quota cooldowns with valid outer `access_token`, `!RequiresSignIn`, and exact `https://chatgpt.com` base URL; require main `rate_limit` availability and zero exhausted `additional_rate_limits`; cap automatic resets to one per `QuotaEpoch` within symmetric `2m` slack; and release only the account-level quota wrap via `ReleaseCredentialQuota` without touching OAuth token JSON files or `credentialQuotaShadow` layers.
-Add `hubctl reset-cooldown [target] [--dry-run]` and active cooldown output in `hubctl status` (`scripts/mini-hub/hubctl.py`) calling existing `/v8/management/credentials` and `/v8/management/routing/cooldown/reset`.
+Trigger probes only for active non-SIWC Codex OAuth account quota cooldowns with valid outer `access_token`, `!RequiresSignIn`, and exact `https://chatgpt.com` base URL; require main `rate_limit` availability and zero exhausted `additional_rate_limits` buckets; cap automatic resets to one per `QuotaEpoch` within symmetric `2m` slack; and release only the account-level quota wrap via `releaseCredentialQuota` without rewriting OAuth token JSON files or clearing `credentialQuotaShadow` layers.
+Add `hubctl reset-cooldown [target] [--dry-run]` and all-provider active cooldown output in `hubctl status` (`scripts/mini-hub/hubctl.py`) calling existing `/v8/management/credentials` and `/v8/management/routing/cooldown/reset`.
+
+#### Formal claim
+
+The finite model tracks one credential across `codex_oauth` and `other_or_siwc` kinds, cooldown states (`none`, `quota`, `force`, `non_quota`), `credentialQuotaShadow` presence (`none`, `live`), registration epochs (`1..2`), in-flight probes, upstream exhaustion or early restoration, and per-epoch reset counts.
+`NoProbeWhenIneligible` guarantees zero usage probes when the credential is ineligible or not in quota cooldown.
+`ForceAndShadowPreserved` guarantees that committing an early restoration never clears a `force` cooldown or strips a live `shadow`.
+`AtMostOneResetPerEpoch` guarantees at most one automatic reset per epoch.
+`EpochCASExact` guarantees a reset commits only when the current epoch still equals the probed epoch under the mutation lock.
+
+#### Category composition
+
+`CodexQuotaRecoveryCandidate`, `ParseCodexUsageSnapshot`, and `EvaluateCodexQuotaRestoration` are pure transforms over auth snapshots, raw `/backend-api/wham/usage` bytes, and `QuotaEpoch` values.
+`FetchCodexUsage` reads the network edge through Chrome uTLS with zero post-connection timeout (`CodexUsageAPI.fetch`), and `ResetCodexQuotaIfEpochMatches` mutates `coreauth.Manager` and `.cds` persistence (`AuthManager.reset`).
+`reset_codex_cooldowns` in `scripts/mini-hub/hubctl.py` composes `/v8/management/credentials` reads (`ManagementAPI.listCredentials`) with `POST /v8/management/routing/cooldown/reset` writes (`ManagementAPI.resetCooldown`).
+
+#### Implementation correspondence
+
+`sdk/cliproxy/auth/codex_quota_recovery.go:CodexQuotaRecoveryCandidate` maps to the eligibility guard of `StartProbe`.
+`sdk/cliproxy/codex_quota_recovery.go:codexQuotaRecoveryWorker` maps to `StartProbe`, `FinishProbeExhausted`, and `AbortResetOnMismatch`, and disables itself when `homeEnabled` is true.
+`sdk/cliproxy/auth/codex_quota_recovery.go:ResetCodexQuotaIfEpochMatches` maps to `CommitReset` and `AbortResetOnMismatch` under `lockAuthMutationContext`, calling `releaseCredentialQuota` without touching OAuth token files and surfacing `.cds` save failures via `ErrCodexCooldownPersist`.
+`scripts/mini-hub/hubctl.py:reset_codex_cooldowns` and `format_account_cooldowns` expose manual operator reset and all-provider cooldown status over `/v8/management`.
+
+#### Verification
+
+- [criterion:QR-FORCE-SHADOW] Under `lockAuthMutationContext`, recovery rejects unseeded force cooldowns, `credQuotaForceUntil`, and concurrent force arrivals, and preserves `credentialQuotaShadow` layers via `releaseCredentialQuota`.
+- [criterion:QR-SCOPE-MODEL] Candidate selection targets account-level `credential_quota` (and model-less auth `quota`) with more than `2m` remaining, excluding model-scoped `quota` (`model-level-cooling: true`) and `transient_rate_limit`.
+- [criterion:QR-PERSIST-CDS] `ResetCodexQuotaIfEpochMatches` never rewrites OAuth token JSON files, surfaces `.cds` `Save` errors as `ErrCodexCooldownPersist` while retaining the in-memory clear and pending store retry, and converges registry projections via `applyAuthRegistryProjections`.
+- [criterion:QR-HOOK-LIFECYCLE] Startup reconciliation clears restored `.cds` state with zero client requests, `homeEnabled: true` emits zero probes, `NeedsOriginalRequestOnResult()` returns `false`, 100 concurrent `OnResult` calls coalesce to at most one probe, and `Service.Shutdown` cancels in-flight probes.
+- [criterion:QR-AUTH-EDGE] Recovery excludes `IsCodexUseSIWC`, missing/expired/rejected outer tokens, `RequiresSignIn`, and non-`https://chatgpt.com` base URLs, sends `Chatgpt-Account-Id`, and leaves `Client.Timeout` at zero via `helps.NewUtlsHTTPClient`.
+- [criterion:QR-PROBE-ERRORS] HTTP 401, 403, 429, 500, EOF, truncated JSON, and `> 1 MiB` responses fail closed, apply `15m` backoff (or longer `Retry-After` on 429), preserve auth error/disabled status, and clear backoff on token rotation via `OnAuthUpdated`.
+- [criterion:QR-USAGE-EVAL] `ParseCodexUsageSnapshot` and `EvaluateCodexQuotaRestoration` enforce explicit `allowed`/`limit_reached` booleans, window `< 100%` (unless unlimited or positive non-overage credits), array or object `additional_rate_limits` checks, and symmetric `2m` anti-flap slack.
+- [criterion:QR-HUBCTL-EDGES] `hubctl reset-cooldown` requires `secrets.json`, handles `cooldowns: null`, fails closed on ambiguous or zero explicit targets (including `--dry-run`), reports partial mid-batch HTTP errors, never prints secrets, and `hubctl status` displays active cooldowns for all providers.
+
+[Model](../../formal/CodexQuotaRecovery.tla), [configuration](../../formal/CodexQuotaRecovery.cfg), and
+[control matrix](../../formal/codex-quota-recovery-matrix.json) define the executable contract.
 
 ## Domain and effects
 

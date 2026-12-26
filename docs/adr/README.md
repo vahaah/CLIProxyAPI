@@ -7,4 +7,4 @@
 | 0003 | [Drain HTTP before Home teardown](0003-drain-http-before-home-teardown.md) | Accepted |
 | 0004 | [Route by the subscription reset of each credential](0004-route-by-each-credential-reset.md) | Accepted |
 | 0005 | [Run proxy, collector, and Tailscale as pre-login boot daemons](0005-boot-daemons-for-proxy-and-tailscale.md) | Accepted |
-| [0006](0006-recover-codex-quota-early.md) | Recover Codex quota early inside the proxy | Proposed |
+| [0006](0006-recover-codex-quota-early.md) | Recover Codex quota early inside the proxy | Accepted |

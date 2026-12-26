@@ -1,0 +1,163 @@
+{
+  "version": 1,
+  "change": "Recover Codex quota early inside the proxy and add hubctl cooldown reset",
+  "base": "327971beec2b38236998c7a8686d20fa07791123",
+  "scope": [
+    {"path": ".astack/profile.json", "obligation": "QR-HOOK-LIFECYCLE", "modelRefs": ["StartProbe"]},
+    {"path": ".astack/proof/codex-quota-recovery.json", "obligation": "QR-FORCE-SHADOW", "modelRefs": ["CommitReset"]},
+    {"path": ".astack/proof/upstream-sync-v8-1-35.json", "obligation": "QR-HOOK-LIFECYCLE", "modelRefs": ["StartProbe"]},
+    {"path": "MINI_HUB.md", "obligation": "QR-HUBCTL-EDGES", "modelRefs": ["CommitReset"]},
+    {"path": "docs/adr/0006-recover-codex-quota-early.md", "obligation": "QR-FORCE-SHADOW", "modelRefs": ["StartProbe", "CommitReset", "AbortResetOnMismatch"]},
+    {"path": "docs/adr/README.md", "obligation": "QR-FORCE-SHADOW", "modelRefs": ["CommitReset"]},
+    {"path": "docs/plans/codex-quota-recovery.md", "obligation": "QR-HOOK-LIFECYCLE", "modelRefs": ["StartProbe", "CommitReset"]},
+    {"path": "formal/CONTEXT.md", "obligation": "QR-USAGE-EVAL", "modelRefs": ["StartProbe", "CommitReset"]},
+    {"path": "formal/CodexQuotaRecovery.cfg", "obligation": "QR-FORCE-SHADOW", "modelRefs": ["StartProbe", "CommitReset", "AbortResetOnMismatch"]},
+    {"path": "formal/CodexQuotaRecovery.tla", "obligation": "QR-FORCE-SHADOW", "modelRefs": ["StartProbe", "CommitReset", "AbortResetOnMismatch"]},
+    {"path": "formal/boot-daemons-matrix.json", "obligation": "QR-HUBCTL-EDGES", "modelRefs": ["CommitReset"]},
+    {"path": "formal/codex-quota-recovery-matrix.json", "obligation": "QR-FORCE-SHADOW", "modelRefs": ["StartProbe", "CommitReset"]},
+    {"path": "scripts/mini-hub/hubctl.py", "obligation": "QR-HUBCTL-EDGES", "modelRefs": ["CommitReset"]},
+    {"path": "scripts/mini-hub/test_mini_hub.py", "obligation": "QR-HUBCTL-EDGES", "modelRefs": ["CommitReset"]},
+    {"path": "sdk/cliproxy/auth/codex_quota_recovery.go", "obligation": "QR-FORCE-SHADOW", "modelRefs": ["StartProbe", "CommitReset", "AbortResetOnMismatch"]},
+    {"path": "sdk/cliproxy/auth/codex_quota_recovery_test.go", "obligation": "QR-USAGE-EVAL", "modelRefs": ["StartProbe", "CommitReset", "AbortResetOnMismatch"]},
+    {"path": "sdk/cliproxy/codex_quota_recovery.go", "obligation": "QR-HOOK-LIFECYCLE", "modelRefs": ["StartProbe", "FinishProbeExhausted", "CommitReset", "AbortResetOnMismatch"]},
+    {"path": "sdk/cliproxy/codex_quota_recovery_test.go", "obligation": "QR-PROBE-ERRORS", "modelRefs": ["StartProbe", "FinishProbeExhausted", "AbortResetOnMismatch"]},
+    {"path": "sdk/cliproxy/service.go", "obligation": "QR-HOOK-LIFECYCLE", "modelRefs": ["StartProbe"]},
+    {"path": "sdk/cliproxy/service_lifecycle.go", "obligation": "QR-HOOK-LIFECYCLE", "modelRefs": ["StartProbe"]}
+  ],
+  "domain": {
+    "context": "Quota recovery",
+    "glossary": "formal/CONTEXT.md",
+    "aggregate": {"path": "sdk/cliproxy/auth/codex_quota_recovery.go", "symbol": "ResetCodexQuotaIfEpochMatches"},
+    "terms": ["QuotaEpoch", "UsageProbe", "EarlyQuotaRestoration"],
+    "invariants": [
+      {"name": "Ineligible or non-quota credentials never trigger upstream usage probes", "modelRef": "NoProbeWhenIneligible"},
+      {"name": "Early quota restoration never clears force cooldowns or live credentialQuotaShadow layers", "modelRef": "ForceAndShadowPreserved"},
+      {"name": "At most one automatic quota reset commits per credential registration epoch", "modelRef": "AtMostOneResetPerEpoch"},
+      {"name": "Epoch CAS commits only when the current epoch equals the probed epoch under the mutation lock", "modelRef": "EpochCASExact"}
+    ],
+    "adrs": [{"file": "docs/adr/0006-recover-codex-quota-early.md", "decision": "D1"}],
+    "controls": {
+      "matrix": "formal/codex-quota-recovery-matrix.json",
+      "criteria": [
+        "QR-FORCE-SHADOW",
+        "QR-SCOPE-MODEL",
+        "QR-PERSIST-CDS",
+        "QR-HOOK-LIFECYCLE",
+        "QR-AUTH-EDGE",
+        "QR-PROBE-ERRORS",
+        "QR-USAGE-EVAL",
+        "QR-HUBCTL-EDGES"
+      ]
+    }
+  },
+  "category": {
+    "carrier": {
+      "kind": "artifact",
+      "contract": "CodexQuotaRecoveryCandidate, ParseCodexUsageSnapshot, and EvaluateCodexQuotaRestoration are pure transforms. FetchCodexUsage performs a zero-timeout uTLS GET against https://chatgpt.com/backend-api/wham/usage, and ResetCodexQuotaIfEpochMatches atomically releases only account-level quota cooldowns via releaseCredentialQuota without rewriting OAuth token files or clearing shadows."
+    },
+    "objects": [
+      {"name": "QuotaEpoch", "link": {"path": "sdk/cliproxy/auth/codex_quota_recovery.go", "symbol": "CodexQuotaEpoch"}},
+      {"name": "UsageProbe", "link": {"path": "sdk/cliproxy/codex_quota_recovery.go", "symbol": "codexUsageFetcher"}},
+      {"name": "EarlyQuotaRestoration", "link": {"path": "sdk/cliproxy/auth/codex_quota_recovery.go", "symbol": "ResetCodexQuotaIfEpochMatches"}}
+    ],
+    "arrows": [
+      {
+        "name": "CodexQuotaRecoveryCandidate",
+        "from": "QuotaEpoch",
+        "to": "UsageProbe",
+        "link": {"path": "sdk/cliproxy/auth/codex_quota_recovery.go", "symbol": "CodexQuotaRecoveryCandidate"},
+        "effects": []
+      },
+      {
+        "name": "FetchCodexUsage",
+        "from": "UsageProbe",
+        "to": "EarlyQuotaRestoration",
+        "link": {"path": "sdk/cliproxy/codex_quota_recovery.go", "symbol": "FetchCodexUsage"},
+        "effects": ["network", "clock"]
+      },
+      {
+        "name": "ResetCodexQuotaIfEpochMatches",
+        "from": "EarlyQuotaRestoration",
+        "to": "QuotaEpoch",
+        "link": {"path": "sdk/cliproxy/auth/codex_quota_recovery.go", "symbol": "ResetCodexQuotaIfEpochMatches"},
+        "effects": ["fs-write", "clock"]
+      }
+    ],
+    "composites": [],
+    "equality": "Compare credential availability, preserved credentialQuotaShadow and force deadlines, persisted .cds records, and exact count of upstream usage HTTP calls across deterministic mock clocks.",
+    "laws": [
+      {"law": "id-left", "status": "not_applicable", "reason": "Artifact contract declares independent arrows with no composite claim."},
+      {"law": "id-right", "status": "not_applicable", "reason": "Artifact contract declares independent arrows with no composite claim."},
+      {"law": "assoc", "status": "not_applicable", "reason": "No effect reassociation across network and fs-write edges is claimed."},
+      {"law": "functor-id", "status": "not_applicable", "reason": "No functor is claimed."},
+      {"law": "functor-comp", "status": "not_applicable", "reason": "No functor is claimed."},
+      {"law": "monad-left", "status": "not_applicable", "reason": "Artifact carrier does not claim a monad contract."},
+      {"law": "monad-right", "status": "not_applicable", "reason": "Artifact carrier does not claim a monad contract."},
+      {"law": "monad-assoc", "status": "not_applicable", "reason": "Artifact carrier does not claim a monad contract."}
+    ],
+    "typedWitness": "sdk/cliproxy/codex_quota_recovery.go"
+  },
+  "abstraction": {
+    "hides": "Codex OAuth eligibility checks, strict chatgpt.com base_url validation, moego/ojson /wham/usage parsing, Chrome uTLS zero-timeout transport, symmetric 2m anti-flap epoch tracking, and atomic releaseCredentialQuota CAS locking.",
+    "callersKnow": [
+      "Service.Run starts codexQuotaRecoveryWorker when homeEnabled is false and Service.Shutdown stops it cleanly.",
+      "Healthy Codex pools emit zero upstream usage calls, and at most one automatic reset occurs per QuotaEpoch.",
+      "Operators can inspect all-provider cooldowns via hubctl status and manually clear Codex quota cooldowns via hubctl reset-cooldown."
+    ],
+    "deletionTest": "Deleting sdk/cliproxy/auth/codex_quota_recovery.go and sdk/cliproxy/codex_quota_recovery.go spreads eligibility, force-shadow exclusion, uTLS probing, and epoch CAS across Service.Run, hooks, and external scripts.",
+    "alternatives": [
+      {"name": "External Python launchd StartInterval runner over /v8/management", "rejectedBecause": "/v8/management/credentials hides unexported forceCooldownUntil fields, introduces a three-call TOCTOU window, lacks Codex token refresh, and adds a fourth boot daemon conflicting with ADR 0005."},
+      {"name": "Direct edits inside upstream conductor_refresh.go and conductor_cooldown.go", "rejectedBecause": "Those 6,500-line upstream files churn on every release and raise merge conflict cost."},
+      {"name": "External CLIProxyAPI RPC plugin via internal/pluginhost", "rejectedBecause": "pluginhost has no cooldown-triggered background loop and host.routing.reset_cooldown lacks epoch-CAS checks."}
+    ],
+    "relation": [
+      {"concrete": {"path": "sdk/cliproxy/auth/codex_quota_recovery.go", "symbol": "CodexQuotaRecoveryCandidate"}, "modelAction": "StartProbe"},
+      {"concrete": {"path": "sdk/cliproxy/codex_quota_recovery.go", "symbol": "FetchCodexUsage"}, "modelAction": "FinishProbeExhausted"},
+      {"concrete": {"path": "sdk/cliproxy/auth/codex_quota_recovery.go", "symbol": "ResetCodexQuotaIfEpochMatches"}, "modelAction": "CommitReset"},
+      {"concrete": {"path": "sdk/cliproxy/auth/codex_quota_recovery.go", "symbol": "ResetCodexQuotaIfEpochMatches"}, "modelAction": "AbortResetOnMismatch"}
+    ],
+    "omitted": [
+      "The TLA+ model abstracts /backend-api/wham/usage JSON parsing, credit overage math, uTLS handshakes, and hubctl HTTP CLI behavior; Go and Python unit tests check those directly.",
+      "Symmetric 2m clock drift tolerance is checked by Go boundary tests rather than a continuous clock in TLA+."
+    ]
+  },
+  "model": {
+    "module": "formal/CodexQuotaRecovery.tla",
+    "config": "formal/CodexQuotaRecovery.cfg",
+    "dependencies": [],
+    "bounds": ["One credential across two registration epochs, two credential kinds, four cooldown states, shadow presence, and upstream exhausted or restored states."],
+    "fairness": [],
+    "invariants": ["NoProbeWhenIneligible", "ForceAndShadowPreserved", "AtMostOneResetPerEpoch", "EpochCASExact"],
+    "properties": []
+  },
+  "negative": [
+    {
+      "file": "formal/CodexQuotaRecovery.tla",
+      "action": "CommitReset",
+      "original": "    /\\ cooldown = \"quota\"\n",
+      "replacement": "",
+      "defect": "CommitReset drops the quota-only check and clears a concurrent force cooldown arriving during the probe.",
+      "expect": {"kind": "invariant", "name": "ForceAndShadowPreserved"}
+    },
+    {
+      "file": "formal/CodexQuotaRecovery.tla",
+      "action": "CommitReset",
+      "original": "    /\\ epoch = probedEpoch\n",
+      "replacement": "",
+      "defect": "CommitReset drops the epoch CAS guard and clears a cooldown from a newer registration epoch.",
+      "expect": {"kind": "invariant", "name": "EpochCASExact"}
+    },
+    {
+      "file": "formal/CodexQuotaRecovery.tla",
+      "action": "StartProbe",
+      "original": "    /\\ credKind = \"codex_oauth\"\n",
+      "replacement": "",
+      "defect": "StartProbe drops the codex_oauth kind guard and probes SIWC or non-Codex credentials.",
+      "expect": {"kind": "invariant", "name": "NoProbeWhenIneligible"}
+    }
+  ],
+  "limits": [
+    "Finite model checking covers single-credential state transitions across two epochs; multi-goroutine locking and real .cds I/O are verified by Go race tests.",
+    "Live upstream /backend-api/wham/usage schema stability is outside formal verification and fails closed with 15m backoff."
+  ]
+}
