@@ -979,7 +979,7 @@ func TestCodexQuotaRecovery_AntiFlap(t *testing.T) {
 
 func TestCodexQuotaRecovery_EpochCAS(t *testing.T) {
 	t.Log("[control:codex-recovery-epoch-cas]")
-	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	deadline := now.Add(5 * time.Hour)
 
 	t.Run("MismatchedDeadlineAborts", func(t *testing.T) {
