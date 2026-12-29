@@ -22,6 +22,13 @@ Run a hook-driven `codexQuotaRecoveryWorker` in standalone file `sdk/cliproxy/co
 Trigger probes only for active non-SIWC Codex OAuth account quota cooldowns with valid outer `access_token`, `!RequiresSignIn`, and exact `https://chatgpt.com` base URL; require main `rate_limit` availability and zero exhausted `additional_rate_limits` buckets; cap automatic resets to one per `QuotaEpoch` within symmetric `2m` slack; and release only the account-level quota wrap via `releaseCredentialQuota` without rewriting OAuth token JSON files or clearing `credentialQuotaShadow` layers.
 Add `hubctl reset-cooldown [target] [--dry-run]` and all-provider active cooldown output in `hubctl status` (`scripts/mini-hub/hubctl.py`) calling existing `/v8/management/credentials` and `/v8/management/routing/cooldown/reset`.
 
+> Note 2026-12-29: Four details of D1 are different in the code.
+>
+> - The base URL can be unset. If it is set, its scheme is `https` and its host is `chatgpt.com`, in any letter case. Port `443` and any path are permitted.
+> - `releaseCredentialQuota` releases only a `credential_quota` cooldown. For a model-less `quota` cooldown, the reset clears the quota fields directly.
+> - The worker keeps its record of automatic resets only in memory. A proxy restart clears that record.
+> - `hubctl reset-cooldown` also resets accounts with a model-scoped `quota` cooldown. Automatic recovery excludes them.
+
 #### Formal claim
 
 The finite model tracks one credential across `codex_oauth` and `other_or_siwc` kinds, cooldown states (`none`, `quota`, `force`, `non_quota`), `credentialQuotaShadow` presence (`none`, `live`), registration epochs (`1..2`), in-flight probes, upstream exhaustion or early restoration, and per-epoch reset counts.
@@ -54,6 +61,8 @@ The finite model tracks one credential across `codex_oauth` and `other_or_siwc` 
 - [criterion:QR-USAGE-EVAL] `ParseCodexUsageSnapshot` and `EvaluateCodexQuotaRestoration` enforce explicit `allowed`/`limit_reached` booleans, window `< 100%` (unless unlimited or positive non-overage credits), array or object `additional_rate_limits` checks, and symmetric `2m` anti-flap slack.
 - [criterion:QR-HUBCTL-EDGES] `hubctl reset-cooldown` requires `secrets.json`, handles `cooldowns: null`, fails closed on ambiguous or zero explicit targets (including `--dry-run`), reports partial mid-batch HTTP errors, never prints secrets, and `hubctl status` displays active cooldowns for all providers.
 
+> Note 2026-12-29: For `QR-USAGE-EVAL`, `overage_limit_reached` blocks unlimited credits too. Credits never cover an exhausted `additional_rate_limits` bucket.
+
 [Model](../../formal/CodexQuotaRecovery.tla), [configuration](../../formal/CodexQuotaRecovery.cfg), and
 [control matrix](../../formal/codex-quota-recovery-matrix.json) define the executable contract.
 
@@ -83,6 +92,8 @@ Cooldowned Codex OAuth accounts recover within 5 minutes of an early upstream qu
 The fork diff stays isolated to two standalone Go files, 10 lines in `sdk/cliproxy/service*.go`, and `scripts/mini-hub/hubctl.py`, avoiding hot upstream cooldown files and keeping `ADR 0005` boot daemons unchanged.
 `CLIProxyAPIHome` can inherit the public SDK recovery rules directly through `go.mod`.
 Future upstream merges must preserve the 10-line lifecycle hook in `sdk/cliproxy/service.go` and `sdk/cliproxy/service_lifecycle.go`.
+
+> Note 2026-12-29: The 5 minutes apply when probes succeed and no other timed block is active. After a probe error, the worker waits 15 minutes, or a longer `Retry-After` on HTTP 429. It sends no probe while another timed block is active. The lifecycle hook has 9 lines, not 10.
 
 ## Alternatives considered
 

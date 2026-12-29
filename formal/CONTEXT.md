@@ -46,8 +46,8 @@ Each such credential gets one sample in each observation window.
 
 # Quota recovery
 
-**QuotaEpoch** is the tuple of credential ID, registration epoch, and UTC cooldown deadline for one active Codex quota block.
-It prevents an early restoration from clearing a different cooldown or resetting the same deadline twice.
+**QuotaEpoch** is the tuple of credential ID, registration epoch, credential version, account ID, and UTC cooldown deadline for one active Codex quota block.
+It prevents an early restoration from clearing a different cooldown, clearing the cooldown of a replaced credential, or resetting the same deadline twice.
 _Avoid_: cooldown window, reset token
 _Code_: `sdk/cliproxy/auth/codex_quota_recovery.go:CodexQuotaEpoch`
 

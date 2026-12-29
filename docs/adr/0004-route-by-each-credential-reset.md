@@ -21,12 +21,16 @@ Key each `ColdSample` by the credential ID.
 Apply the Codex WebSocket preference when every candidate is a Codex credential.
 Keep the scheduler, the session affinity selector and the request path unchanged.
 
+> Note 2026-12-29: The WebSocket preference also needs a downstream WebSocket request and at least one available credential with WebSocket support. The selector applies the preference first. Then it compares the resets of the credentials that remain.
+
 ### Formal claim
 
 The model routes requests across a pool with three Claude credentials and one credential that has no reset signal.
 A routed credential is the known credential with the earliest reset, or a `ColdSample` of a credential with no reset signal.
 A pool with no known reset falls back to round-robin. The fixed pool of the model does not reach this case.
 The model has no clock, so it does not prove that an old observation or sample expires.
+
+> Note 2026-12-29: A credential with no known reset and no pick in the last 15 minutes goes before each known reset. The fallback to round-robin applies only after each such credential had its sample.
 
 ### Category composition
 

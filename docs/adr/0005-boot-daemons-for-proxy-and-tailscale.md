@@ -19,12 +19,16 @@ Replace `/Applications/Tailscale.app` and its login agent with Homebrew `tailsca
 Configure `tailscaled` with `--operator=vahaah`, `--advertise-exit-node`, and `tailscale serve` for loopback ports `8317` and `8318`.
 Keep `FileVault` enabled and set `pmset -a autorestart 1` and `pmset -a sleep 0`.
 
+> Note 2026-12-29: For the proxy, `install.py` takes `UserName` and `GroupName` from the user who runs it. Only the label `com.vahaah.cliproxyapi-mini` is fixed.
+
 Stage `--no-start` updates and direct `--system-daemon` plists in `STATE` before any GUI plist move.
 Hold an exclusive lock in `STATE/.handoff.lock` before shared file writes, binary builds, domain detection, and both system and GUI paths.
 Validate existing system and staged plists for `Label` and `WorkingDirectory` before any handoff step, and handle valid binary plists as raw bytes.
 Check launchd plist paths with `os.lstat` so only `FileNotFoundError` counts as absent.
 Disable `user/<uid>/com.vahaah.cliproxyapi-mini` and confirm GUI absence before the GUI plist move.
 Always probe `system/` absence before rollback changes.
+
+> Note 2026-12-29: `--no-start` stages no plist when the installed system plist equals the new one and no GUI or staged plist exists. A direct `--system-daemon` install stages the plist only when no system plist exists or a staged plist exists.
 
 ### Formal claim
 
@@ -75,6 +79,8 @@ An unreadable or corrupt plist, an inaccessible launchd directory, or a failed `
 
 A plain `install.py` update detects the system daemon, preserves private state, and kickstarts `system/com.vahaah.cliproxyapi-mini` with no user agent.
 `hubctl start`, `stop`, and `restart` target the active `LaunchDomain`, finish pending Tailscale cleanup on retry, and resolve `/opt/homebrew/bin/tailscale` first.
+
+> Note 2026-12-29: A plain update uses `kickstart` only for a loaded job with an unchanged plist. For a loaded job with a changed plist, it uses `bootout` and then `bootstrap`.
 
 Run `python3 scripts/mini-hub/test_mini_hub.py`, `python3 formal/check_upstream_sync.py`, `python3 formal/test_usage_tracking.py`, and `python3 formal/check_usage_tracking.py --tailscale`.
 Negative controls mutate `PrepareSystemDaemon`, `HandoffBootoutFail`, `HandoffParkGui`, `HandoffParkGuiFail`, `HandoffBootstrapRegisteredFail`, `HandoffRollbackRemoveFail`, `PlainUpdateBlocked`, and `InstallUpdate`, and each must violate `SingleDomainActive` or `LoadedHasPlist`.

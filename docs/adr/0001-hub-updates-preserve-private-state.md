@@ -26,6 +26,8 @@ Replacement requires a successful build and saves the old binary.
 The model assumes an existing installation, successful file operations after compilation, and one updater.
 It does not prove crash durability or provider behavior.
 
+> Note 2026-12-29: `install.py` now enforces one updater. It holds `STATE/.handoff.lock` in each mode, and a second run stops with an error.
+
 ### Category composition
 
 `main` maps a ReleaseCandidate and HubInstallation to an updated HubInstallation through an artifact transformation.
@@ -42,6 +44,8 @@ The model maps these operations to Build, Reject, Install, and Restart.
 Existing server configuration and secrets bypass initial creation.
 The installer rewrites generated client connection settings in `client.json`.
 The abstraction hides build commands and file replacement details from the caller.
+
+> Note 2026-12-29: Before the build, `install.py` writes `hubctl.py`, `install.py` and `mcp-servers.json` into `STATE`. A failed build keeps the old binary, but it does not restore these three files.
 
 The caller supplies the repository, Go toolchain, and existing private installation.
 

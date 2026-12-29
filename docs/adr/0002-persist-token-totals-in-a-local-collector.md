@@ -19,6 +19,8 @@ Start the collector before enabling usage emission through an ETag-checked confi
 Retain raw history without automatic expiry.
 Allow phone access through private Tailscale Serve while retaining loopback binding and password login.
 
+> Note 2026-12-29: The [procedure](../usage-tracking.md) now installs v2.1.1. The rest of D1 still applies.
+
 ### Formal claim
 
 The finite procedure enables emission before committing one record.
