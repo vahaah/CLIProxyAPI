@@ -20,6 +20,8 @@ A zero budget still closes HTTP connections immediately.
 An exhausted budget closes the remaining HTTP connections before resource teardown.
 Use the HTTP shutdown callback to release the API regression handler.
 
+> Note 2026-12-29: The drain does not wait for hijacked connections, such as WebSocket sessions. `Service.Shutdown` stops the WebSocket gateway after the Home teardown. An earlier deadline of the caller also shortens the drain. `Service.Run` gives the full shutdown 30 seconds.
+
 ### Formal claim
 
 The model keeps `ExecutionResources` available while HTTP remains open for an `ActiveRequest`.
@@ -43,6 +45,8 @@ One arrow declares no composite, functor, or monad.
 The API test uses `RegisterOnShutdown` to release its handler after shutdown starts.
 Callers must repeat these lifetime rules if the service does not manage the shutdown order.
 The Home wire protocol does not change.
+
+> Note 2026-12-29: This order applies inside `Service.Shutdown`. SIGINT or SIGTERM first cancels the context of `Service.Run`. The auth refresh and the Codex quota recovery use that context, so they stop before the HTTP drain. Home does not use it.
 
 ### Verification
 
